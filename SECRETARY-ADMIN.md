@@ -46,11 +46,30 @@ The "openid" organisation has teams set up in a hierarchy as follows:
 
 ## How to add a new WG
 
-When a new WG is formed there are some administrative actions required by the administrators of this Repository:
+When a new WG is formed there are some administrative actions required by the administrators of this repository and the "openid" GitHub organisation. The examples use `{wg}` for the WG sub-directory name (e.g. `dchp`).
 
-1. Add a new sub-directory to the main branch (this is also how the publication checks tool knows which WG directories are valid - it automatically discovers them)
-2. Add a new team to the GitHub "openid" organisation level teams structure for the new WG co-chairs and editors
-3. Update the CODEOWNERS file in the main branch that reflects the new sub-directory, team and file types
+### GitHub teams
+
+1. Create a `wg-{wg}` team under the "working-groups" team - see https://github.com/orgs/openid/teams/working-groups/teams
+2. Create `wg-{wg}-chairs` and `wg-{wg}-editors` teams under `wg-{wg}`, and add the co-chairs and editors. Adding someone who is not a member of the "openid" organisation sends them an invitation, which they must accept before they can approve or push.
+3. Give both teams **Write** access to this repository (Settings > Collaborators and teams). CODEOWNERS ignores teams that do not have write access.
+
+### This repository
+
+Make these changes in one PR from a branch that is not a `propose/` branch:
+
+4. Add the `{wg}/` sub-directory with a `README.md` (copy another WG's README and change the name)
+5. Add the `{wg}/*.html`, `*.xml`, `*.txt`, `*.md` and `*.zip` rules to `.github/CODEOWNERS`, naming `@openid/wg-{wg}-editors`, `@openid/wg-{wg}-chairs` and `@openid/secretaryandteam`. A PR author cannot approve their own PR, so list the chairs as well as the editors: otherwise an editor's draft can only be approved by the secretary team.
+6. Add `'{wg}/**'` to the `on.push.paths` list in `.github/workflows/oidf-publish.yml`. Without it, merging a proposal for the new WG does not run the publish workflow and nothing is published.
+7. Add the sub-directory to the WG list in `CLAUDE.md`
+
+Main requires the `OIDF-Publish-Prep` status check, which only runs when a PR is approved, so an admin may need to merge this PR by bypassing branch protection. On merge, the publish workflow runs, finds no HTML files, and exits without publishing anything.
+
+The sub-directory must be on `main` before the WG's first `propose/{wg}/` PR. The publication checks read the list of valid WG sub-directories from `origin/main`, so a proposal for a sub-directory that is only on the PR branch fails.
+
+### openid/publication-checks
+
+8. Add the WG's workgroup name, as it appears in the spec's `workgroup` metadata, to `WG_WORKGROUP_NAMES` in `process.py`. Without it, every proposal for the WG gets a "No known workgroup names" warning.
 
 ## How to do manual changes to specs, schemas, or bibxml
 
