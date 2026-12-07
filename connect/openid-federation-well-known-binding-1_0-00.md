@@ -445,37 +445,6 @@ This specification requests registration of the following in the "OAuth Extensio
 - Whether to register `trust_mark_types` and `trust_mark_types_required` in the "OAuth Authorization Server Metadata" [@!RFC8414] and "OAuth Protected Resource Metadata" [@!RFC9728] registries.
 - Whether members of a `well_known_bindings` member value need a registry, or whether the naming convention in (#well-known-bindings) is enough.
 
-# Document History
-
-*Note: This section is to be removed before publication.*
-
-- -02
-    - Verification reads no Entity Type metadata, Resolved Metadata, or `metadata_policy`, so a Superior's metadata does not reach covered documents. Removed the Metadata Precedence section and the permission to omit REQUIRED members from Entity Type metadata ((#well-known-bindings)).
-    - A verifier that applies this specification performs every step, including Trust Chain validation, and fails closed on any failure. Removed verification without a Trust Chain and proceeding after a failure ((#verification), (#outcomes)).
-    - Step 6 fetches the covered document's `jwks_uri` after step 5, with no dependence on Resolved Metadata ((#verification)).
-    - Verification outcomes reduced to fail closed, non-participation on 404 or 410, retryable fetch failures, and the digest-mismatch re-fetch ((#outcomes)).
-    - A covered document is at the Entity Identifier with `/.well-known/` and its suffix appended, beside the Entity Configuration. Removed the section on identifiers with a path ((#peer-identifiers), (#why-beside)).
-    - The refusing Entity returns `trust_mark_required` itself, rather than a protocol adopting it, and it is registered in the OAuth Extensions Error Registry ((#errors)).
-    - `trust_mark_types_required` no longer refers finer-grained requirements to protocols ((#trust-mark-types-required)).
-    - Examples use AAuth and Web Bot Auth, and declare `federation_entity` with `organization_name` ((#examples)).
-- -01
-    - Moved the `jwks_uri` fetch after the covered document's digest check, so no URL from an unauthenticated document is dereferenced ((#verification), (#unauthenticated-content)).
-    - Added a Metadata Precedence section: Resolved Metadata governs members it carries, and Entity Type metadata MAY omit members a covered document carries.
-    - Added (#peer-identifiers): a protocol whose peer identifier is not an `https` URL defines the mapping to an Entity Identifier.
-    - Added (#outcomes): fail closed, transient versus authoritative failures, and at most one rate-limited Entity Configuration re-fetch on a digest mismatch. Resolves the first open issue of -00.
-    - Added (#protocol-key-compromise): revocation skips the update overlap, and residual exposure is the Entity Configuration lifetime.
-    - Scoped `trust_mark_types_required` to role at document granularity ((#trust-mark-types-required)).
-    - Named the convention for extension members that carry digests of a URL-valued member ((#well-known-bindings)).
-    - A `metadata_policy` that marks a member `essential` requires it in Entity Type metadata; the permission to omit covers only members no policy requires ((#well-known-bindings)).
-    - A verifier whose policy requires federation verification fetches `jwks_uri` only after the Trust Chain validates ((#verification)).
-    - Stated the key source when Resolved Metadata carries `jwks`, `signed_jwks_uri`, or `jwks_uri`.
-    - Members whose value must equal the Entity Identifier, such as `issuer`, may appear in both Entity Type metadata and the covered document.
-    - A 404 or 410 for the Entity Configuration is authoritative non-participation; transient failures may be cached briefly as failures ((#outcomes)).
-    - Stated what verification detects when the verifier's policy does not require it.
-    - Editorial: BCP 14 boilerplate, parenthesized cross-references.
-- -00
-    - Initial draft.
-
 # Acknowledgments
 
 TBD
@@ -737,3 +706,10 @@ The Trust Mark members need a document that can carry named members. Documents i
 ## Why Requirements Are Keyed by Well-Known Suffix
 
 A server often deals with counterparties in several roles, and may require different accreditation of each. The counterparty's well-known suffix names the role its document describes, without another identifier. It is also the suffix of the document in which the counterparty lists its own `trust_mark_types`. This is role at document granularity, which is as far as the suffix reaches ((#trust-mark-types-required)).
+
+# Document History
+
+*Note: This section is to be removed before publication.*
+
+- -00
+    - Initial draft.
