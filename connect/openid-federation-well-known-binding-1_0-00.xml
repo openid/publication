@@ -1,0 +1,759 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- name="GENERATOR" content="github.com/mmarkdown/mmark Mmark Markdown Processor - mmark.miek.nl" -->
+<rfc version="3" ipr="none" docName="openid-federation-well-known-binding-1_0" submissionType="IETF" category="std" xml:lang="en" xmlns:xi="http://www.w3.org/2001/XInclude" indexInclude="true">
+
+<front>
+<title abbrev="OpenID-Federation-WK-Binding">OpenID Federation Well-Known Binding 1.0</title><seriesInfo value="openid-federation-well-known-binding-1_0" status="standard" name="Internet-Draft"></seriesInfo>
+<author initials="D." surname="Hardt" fullname="Dick Hardt"><organization>Hellō</organization><address><postal><street></street>
+</postal><email>dick.hardt@gmail.com</email>
+</address></author><date year="2026" month="December" day="7"></date>
+<area>Internet</area>
+<workgroup>OpenID Connect</workgroup>
+<keyword>federation</keyword>
+<keyword>trust mark</keyword>
+<keyword>well-known</keyword>
+<keyword>metadata</keyword>
+<keyword>jwks</keyword>
+<keyword>digest</keyword>
+
+<abstract>
+<t>This specification binds an OpenID Federation 1.1 Entity to the documents it publishes at well-known URIs, and to the JSON Web Key Sets those documents reference. The Entity signs digests of these documents in its own Entity Configuration. A verifier that validates the Entity's Trust Chain can then authenticate them, including the protocol keys in the JSON Web Key Sets, without relying only on DNS or the Web PKI. The documents are served unchanged, and only the Entity re-signs when they change. For a JWK Set, this is an alternative to <tt>signed_jwks_uri</tt> that leaves the JWK Set as plain JSON. The mechanism applies to any well-known URI, with no per-protocol profile.</t>
+<t>Optionally, a well-known document that is a JSON object can also state which of the Entity's Trust Marks apply to the role it describes, and which Trust Marks the Entity requires of its counterparties.</t>
+</abstract>
+
+<note><name>Notices</name>
+<t>[OpenID Foundation copyright and IPR notices, per OIDF specification boilerplate.]</t>
+</note>
+
+</front>
+
+<middle>
+
+<section anchor="introduction"><name>Introduction</name>
+<t>Many protocols have a server publish metadata at a well-known URI <xref target="RFC8615"></xref>. Examples are OAuth 2.0 Authorization Server Metadata <xref target="RFC8414"></xref>, OAuth 2.0 Protected Resource Metadata <xref target="RFC9728"></xref>, and the AAuth Protocol <xref target="I-D.hardt-oauth-aauth-protocol"></xref>. The metadata's <tt>jwks_uri</tt> member locates the JSON Web Key Set (JWK Set) that holds the server's protocol keys, such as the keys it signs tokens with. Some protocols publish the JWK Set itself at a well-known URI, such as the HTTP Message Signatures Directory of Web Bot Auth <xref target="I-D.ietf-webbotauth-httpsig-protocol"></xref>. Both documents are fetched over HTTPS, so the binding between the server's identifier and its protocol keys rests on DNS and the Web PKI: whoever can answer for the origin can publish keys for it.</t>
+<t>That is sufficient for many deployments. It is not sufficient where the Web PKI is not an acceptable root of trust for protocol keys, or where a party needs to know more than &quot;this origin published these keys&quot;, for example that the origin belongs to an accredited payment institution.</t>
+<t>OpenID Federation 1.1 <xref target="OpenID.Federation"></xref> binds an Entity's Federation Entity Keys to its Entity Identifier through a Trust Chain, independently of the Web PKI. It expresses accreditation of an Entity by a third party as Trust Marks. It binds a JWK Set inline as <tt>jwks</tt>, or as a signed JWT at <tt>signed_jwks_uri</tt> (<xref target="OpenID.Federation"></xref>, Section 5.2.1). For OpenID Connect, OpenID Federation for OpenID Connect 1.1 <xref target="OpenID.Federation.Connect"></xref> defines a different binding for metadata: OpenID Provider and Relying Party metadata is carried in Entity Statements, and metadata policies cascade down the Trust Chain to produce the metadata a verifier uses (<xref target="OpenID.Federation"></xref>, Section 6.1). Neither authenticates documents that a protocol publishes at its own well-known URI, or a JWK Set served as plain JSON.</t>
+<t>This specification provides that binding. An Entity lists, in a <tt>well_known_bindings</tt> claim in its Entity Configuration, digests of its well-known documents and of the JWK Sets they reference by <tt>jwks_uri</tt>. The Entity signs these digests with its Federation Entity Key, which the Trust Chain binds to its Entity Identifier. A verifier that validates the Trust Chain and checks the digests has authenticated the Entity's protocol metadata and protocol keys. It relies on DNS and the Web PKI only for transport and as a redundant check.</t>
+<t>The binding needs no Trust Marks. As an optional addition, this specification defines two members with which a well-known document that is a JSON object states which of the Entity's Trust Marks apply to the role it describes, and which Trust Marks the Entity requires of the Entities it deals with (<xref target="trust-marks-in-documents"></xref>). The document's digest authenticates these statements.</t>
+
+<section anchor="non-goals"><name>Non-Goals</name>
+
+<ul spacing="compact">
+<li><strong>Not a change to OpenID Federation.</strong> This specification defines one Entity Configuration claim, <tt>well_known_bindings</tt>, and nothing else inside Entity Statements.</li>
+<li><strong>Not a change to the protocols whose documents are bound.</strong> Documents are served unchanged at their existing locations, and each protocol processes them as before, including its checks on identifier members such as <tt>issuer</tt>. A verifier adds the checks in <xref target="verification"></xref>. The only additions to documents are the two optional Trust Mark members.</li>
+<li><strong>Not Trust Mark issuance.</strong> Which parties issue which Trust Marks, what a Trust Mark certifies, and how an Entity obtains one are properties of each federation. OpenID Federation already expresses which issuers are recognized for which types (<tt>trust_mark_issuers</tt>, <tt>trust_mark_owners</tt>).</li>
+<li><strong>Not mandatory.</strong> A verifier decides by its own policy whether to apply this specification to a given peer. A verifier that applies it performs every step in <xref target="verification"></xref>.</li>
+</ul>
+</section>
+</section>
+
+<section anchor="conventions-and-definitions"><name>Conventions and Definitions</name>
+<t>The key words &quot;MUST&quot;, &quot;MUST NOT&quot;, &quot;REQUIRED&quot;, &quot;SHALL&quot;, &quot;SHALL NOT&quot;, &quot;SHOULD&quot;, &quot;SHOULD NOT&quot;, &quot;RECOMMENDED&quot;, &quot;NOT RECOMMENDED&quot;, &quot;MAY&quot;, and &quot;OPTIONAL&quot; in this document are to be interpreted as described in BCP 14 <xref target="RFC2119"></xref> <xref target="RFC8174"></xref> when, and only when, they appear in all capitals, as shown here.</t>
+</section>
+
+<section anchor="terminology"><name>Terminology</name>
+<t>Terms defined in <xref target="OpenID.Federation"></xref> are used with the same meaning, in particular Entity, Entity Identifier, Entity Type, Entity Statement, Entity Configuration, Subordinate Statement, Trust Anchor, Trust Chain, Trust Mark, Trust Mark Issuer, Federation Entity Keys, and Resolved Metadata.</t>
+<t>This specification also uses:</t>
+
+<ul spacing="compact">
+<li><strong>Superior</strong>: An Entity above another Entity in a federation, such as an Intermediate Entity or a Trust Anchor (<xref target="OpenID.Federation"></xref>, Section 1.2). The Superior directly above an Entity issues the Subordinate Statement about it.</li>
+<li><strong>Well-known suffix</strong>: The URI suffix of a well-known URI (<xref target="RFC8615"></xref>, Section 3.1), that is, the path segment following <tt>/.well-known/</tt>, such as <tt>oauth-authorization-server</tt>.</li>
+<li><strong>Covered document</strong>: A document served at a well-known URI whose digest an Entity lists under this specification. A covered document can be in any format.</li>
+<li><strong>Protocol keys</strong>: The keys in the JWK Set at a covered document's <tt>jwks_uri</tt>, or in a covered document that is itself a JWK Set, which the Entity uses in the protocol the document belongs to. They are distinct from the Entity's Federation Entity Keys, which sign its Entity Configuration.</li>
+<li><strong>Digest</strong>: A hash of a document's exact octets, computed and encoded as defined in <xref target="digest-computation"></xref>.</li>
+<li><strong>Verifier</strong>: A party that fetches an Entity's covered documents and checks them as defined in <xref target="verification"></xref>.</li>
+</ul>
+</section>
+
+<section anchor="overview"><name>Overview</name>
+<t>OpenID Federation defines how a verifier resolves and validates the Entity's Trust Chain (<xref target="OpenID.Federation"></xref>, Section 10). The figure shows that as one step. The verifier fetches the covered document and the Entity Configuration together, and dereferences <tt>jwks_uri</tt> only after the covered document's digest matches and the Trust Chain is validated (<xref target="verification"></xref>).</t>
+<figure><name>Verifying a covered document and its JWK Set
+</name>
+<sourcecode type="ascii-art"><![CDATA[Verifier                               Entity
+                                   entity.example
+   |                                      |
+   | GET /.well-known/<suffix>            |
+   |------------------------------------->|
+   | GET /.well-known/openid-federation   |
+   |------------------------------------->|
+   |  covered document                    |
+   |<-------------------------------------|
+   |  Entity Configuration                |
+   |<-------------------------------------|
+   |                                      |
+   +- check covered document digest       |
+   +- validate Trust Chain                |
+   |                                      |
+   | GET jwks_uri                         |
+   |------------------------------------->|
+   |  JWK Set                             |
+   |<-------------------------------------|
+   |                                      |
+   +- check JWK Set digest                |
+   +- check Trust Marks (optional)        |
+]]></sourcecode>
+</figure>
+<table>
+<thead>
+<tr>
+<th>Statement or document</th>
+<th>Signed by</th>
+<th>Binds</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td>Trust Chain</td>
+<td>Superiors, up to the Trust Anchor</td>
+<td>Entity Identifier to the Entity's Federation Entity Keys</td>
+</tr>
+
+<tr>
+<td>Entity Configuration</td>
+<td>Entity's Federation Entity Key</td>
+<td>Digests of covered documents and JWK Sets</td>
+</tr>
+
+<tr>
+<td>Covered document</td>
+<td>Bound by digest</td>
+<td>Protocol metadata, including <tt>jwks_uri</tt></td>
+</tr>
+
+<tr>
+<td>JWK Set at <tt>jwks_uri</tt></td>
+<td>Bound by digest</td>
+<td>Protocol keys</td>
+</tr>
+</tbody>
+</table><t>The Entity signs the digests itself. Updating a covered document or rotating a protocol key therefore requires only that the Entity re-sign its own Entity Configuration. No Superior is involved.</t>
+</section>
+
+<section anchor="well-known-bindings"><name>Well-Known Bindings Claim</name>
+<t>An Entity that uses this specification includes the following claim in its Entity Configuration. Like the claims in <xref target="OpenID.Federation"></xref>, Section 3.1.2, it does not appear in Subordinate Statements, and a verifier ignores it there.</t>
+
+<ul spacing="compact">
+<li><t><tt>well_known_bindings</tt> (REQUIRED): JSON object. Each member name is a well-known suffix. Each member value is a JSON object with the following members:</t>
+
+<ul spacing="compact">
+<li><tt>digests</tt> (REQUIRED): Non-empty JSON array of digests of the covered document.</li>
+<li><tt>jwks_digests</tt>: Non-empty JSON array of digests of the JWK Set at the covered document's <tt>jwks_uri</tt>. REQUIRED if the covered document is a JSON object with a <tt>jwks_uri</tt> member, and MUST NOT be present otherwise.</li>
+<li><tt>digest_alg</tt> (OPTIONAL): String. The hash algorithm for every digest in this member value, identified by its name in the IANA &quot;Hash Algorithms for HTTP Digest Fields&quot; registry established by <xref target="RFC9530"></xref>. It MUST have status &quot;Active&quot; in that registry. Default: <tt>sha-256</tt>.</li>
+</ul></li>
+</ul>
+<t>Implementations MUST support <tt>sha-256</tt>.</t>
+<t>A covered document or JWK Set matches if its digest equals any element of its array, <tt>digests</tt> or <tt>jwks_digests</tt>. An array has more than one element only while that covered document or JWK Set is being replaced (<xref target="updates"></xref>).</t>
+<t>Other specifications MAY define additional members of a <tt>well_known_bindings</tt> member value, for example digests of the image at a covered document's <tt>logo_uri</tt>. A member holding the digests of the document at a URL-valued member of the covered document is named for that member, with a trailing <tt>_uri</tt> removed and <tt>_digests</tt> appended: <tt>jwks_uri</tt> gives <tt>jwks_digests</tt>, and <tt>logo_uri</tt> gives <tt>logo_digests</tt>. A verifier ignores members it does not understand.</t>
+<t>The Entity SHOULD NOT list <tt>well_known_bindings</tt> in the <tt>crit</tt> claim (<xref target="OpenID.Federation"></xref>, Section 3.1.1), so that verifiers that do not implement this specification can still use its Entity Configuration.</t>
+<t>The Entity Configuration still declares the Entity's Entity Types in its <tt>metadata</tt> claim, since OpenID Federation requires every Entity to be of at least one (<xref target="OpenID.Federation"></xref>, Section 1.2). An Entity whose protocol has no Entity Type, such as an AAuth server or a Web Bot Auth agent, declares <tt>federation_entity</tt> (<xref target="OpenID.Federation"></xref>, Section 5.1.1).</t>
+<t>This specification does not use Entity Type metadata. A verifier does not read the <tt>metadata</tt> claim, Resolved Metadata, or <tt>metadata_policy</tt> when it verifies a covered document. A Superior's <tt>metadata</tt> and <tt>metadata_policy</tt> (<xref target="OpenID.Federation"></xref>, Sections 3.1.1 and 6.1) therefore do not reach covered documents. Trust Chain resolution in step 5 of <xref target="verification"></xref> still applies <tt>metadata_policy</tt> to the Entity Type metadata the Entity declares, and a policy error makes the Trust Chain invalid (<xref target="OpenID.Federation"></xref>, Section 6.1.4). A party that uses Entity Type metadata does so under OpenID Federation, not this specification.</t>
+<t>Example, for the agent provider in <xref target="example-agent"></xref>:</t>
+
+<sourcecode type="json"><![CDATA["well_known_bindings": {
+  "aauth-agent.json": {
+    "digests": [
+      "O-YmLY31Z3ljOBWYLt1JjjI0xbOMNA2HVuGDeHwYJAo"
+    ],
+    "jwks_digests": [
+      "HRb-DHuBwopK4jeYA9XkP7OPK_u7kxeth9NSptaj8r4"
+    ]
+  }
+}
+]]></sourcecode>
+<t><xref target="examples"></xref> has examples for other well-known documents.</t>
+
+<section anchor="digest-computation"><name>Digest Computation</name>
+<t>A digest is computed over the content of the HTTP response that delivered the document, after removing any content codings (<xref target="RFC9110"></xref>, Section 8.4). The input is the exact octets, with no parsing, canonicalization, or re-serialization. The hash algorithm is the entry's <tt>digest_alg</tt>. The digest is the base64url encoding of the hash output without padding (<xref target="RFC7515"></xref>, Section 2).</t>
+<t>While a digest is listed, the Entity MUST serve the document with the same octets on every request, whatever the requester or the result of content negotiation. An intermediary that transforms content, for example by minification or re-serialization, causes verification to fail. The Entity SHOULD serve covered documents and JWK Sets with <tt>Cache-Control: no-transform</tt> (<xref target="RFC9111"></xref>, Section 5.2.2.6).</t>
+</section>
+</section>
+
+<section anchor="verification"><name>Verification</name>
+<t>A verifier that applies this specification to a peer performs the following steps when it discovers the peer's covered document. They are in addition to the checks defined by the peer's protocol.</t>
+
+<ol spacing="compact">
+<li>Fetch the covered document from its location (<xref target="peer-identifiers"></xref>). Do not act on its content until step 5 succeeds (<xref target="unauthenticated-content"></xref>).</li>
+<li>Fetch the Entity Configuration for the Entity Identifier of the peer (<xref target="peer-identifiers"></xref>). Validate it per <xref target="OpenID.Federation"></xref>, Section 3.2. The verifier MAY make this fetch in parallel with step 1.</li>
+<li>In its <tt>well_known_bindings</tt> claim, take the member named by the covered document's well-known suffix. If it is absent, verification fails.</li>
+<li>Compute the covered document's digest (<xref target="digest-computation"></xref>) and compare it to <tt>digests</tt>. If no element matches, verification fails.</li>
+<li>Resolve and validate a Trust Chain from the Entity Configuration to one of the verifier's configured Trust Anchors, including the signature on each Entity Statement in it (<xref target="OpenID.Federation"></xref>, Section 10). If it fails, verification fails.</li>
+<li>If the covered document has a <tt>jwks_uri</tt> member, fetch the JWK Set at that URL, compute its digest, and compare it to <tt>jwks_digests</tt>. If <tt>jwks_digests</tt> is absent, or no element matches, verification fails.</li>
+<li>The verifier MAY check the Trust Marks it needs among those the covered document lists in <tt>trust_mark_types</tt> (<xref target="verifying-trust-marks"></xref>).</li>
+</ol>
+<t>The verifier uses the covered document, and the protocol keys in the JWK Set, only after steps 1 through 6 succeed.</t>
+<t>The <tt>jwks_uri</tt> fetch is in step 6, after the covered document is authenticated, so that the verifier never dereferences a URL taken from an unauthenticated document (<xref target="unauthenticated-content"></xref>). Steps 1 and 2 fetch locations derived from the peer's identifier, which the verifier already has.</t>
+
+<section anchor="peer-identifiers"><name>Peer Identifiers and Locations</name>
+<t>The Entity Identifier of the peer is the identifier the protocol uses for it, where that identifier is an <tt>https</tt> URL: <tt>issuer</tt> in <xref target="RFC8414"></xref>, <tt>resource</tt> in <xref target="RFC9728"></xref>. The Entity Identifier MUST equal that identifier.</t>
+<t>A protocol whose peer identifier is not such a URL, for example a bare domain name, defines the mapping from its identifier to an Entity Identifier. Absent such a mapping, the protocol's documents cannot be covered by this specification.</t>
+<t>The covered document for a well-known suffix is at the Entity Identifier with <tt>/.well-known/</tt> and the suffix appended, as the Entity Configuration is (<xref target="OpenID.Federation"></xref>, Section 9). The verifier fetches it there. For an Entity Identifier with a path, <xref target="RFC8414"></xref>, Section 3.1 and <xref target="RFC9728"></xref>, Section 3.1 place documents elsewhere, and a document served only there cannot be covered. This includes <tt>openid-configuration</tt>: where it is served at both locations (<xref target="RFC8414"></xref>, Section 5), only the copy beside the Entity Configuration is covered (<xref target="why-beside"></xref>).</t>
+</section>
+
+<section anchor="outcomes"><name>Verification Outcomes</name>
+<t>Verification either succeeds or fails; there is no partial result. When verification fails, the verifier MUST fail closed, and MUST NOT fall back to Web PKI trust in the covered document (<xref target="published-requirements"></xref>).</t>
+
+<ul spacing="compact">
+<li>If the fetch of the Entity Configuration returns 404 or 410, verification fails and the peer does not participate in this specification. The verifier MAY cache that result as HTTP caching permits (<xref target="RFC9111"></xref>).</li>
+<li>If the covered document, the Entity Configuration, a Subordinate Statement, or the JWK Set cannot be fetched for any other reason, the verifier MAY retry. It MAY cache the failure for a short period, to bound its retries (<xref target="resolution-cost"></xref>), and MUST NOT treat a cached failure as success or as non-participation.</li>
+<li>On a digest mismatch, the verifier MAY re-fetch the Entity Configuration once, in case the Entity replaced a document without sequencing the update (<xref target="updates"></xref>), and compare the digests again. It MUST rate-limit such re-fetches per Entity, and MUST NOT extend the lifetime of a cached Entity Configuration past its <tt>exp</tt> on account of one.</li>
+</ul>
+</section>
+
+<section anchor="caching"><name>Caching</name>
+<t>A verifier MAY cache the outcome of verification, but not beyond the Entity Configuration's <tt>exp</tt>, nor beyond the expiration time of the Trust Chain (<xref target="OpenID.Federation"></xref>, Section 10.4). Within that period, a verifier can re-fetch a covered document or JWK Set, for example on a protocol key with an unknown <tt>kid</tt>. It checks the new content against the digests in its cached Entity Configuration.</t>
+</section>
+</section>
+
+<section anchor="updates"><name>Document Updates</name>
+<t>Replacing a covered document or JWK Set changes its digest. The Entity overlaps the old and new digests, so that no verifier holding a valid cached Entity Configuration sees a document it cannot match:</t>
+
+<ol spacing="compact">
+<li>Issue an Entity Configuration whose digest array contains both the current digest and the digest of the replacement document.</li>
+<li>Wait until every Entity Configuration that lists only the current digest has expired, per its <tt>exp</tt> claim.</li>
+<li>Replace the document.</li>
+<li>Issue Entity Configurations whose digest array contains only the new digest.</li>
+</ol>
+<t>Step 4 can happen at the Entity Configuration's next routine re-issue. The Entity Configuration lifetime bounds the wait in step 2. An Entity that updates its documents often SHOULD use a short <tt>exp</tt>. Rotating a protocol key is a replacement of the JWK Set, done the same way.</t>
+<t>This sequence is for a planned replacement. An Entity replacing a document or key because the old one is compromised skips the overlap (<xref target="protocol-key-compromise"></xref>).</t>
+</section>
+
+<section anchor="trust-marks-in-documents"><name>Trust Marks in Well-Known Documents</name>
+<t>This section is OPTIONAL to implement. The binding in the preceding sections does not depend on it.</t>
+<t>An Entity's Trust Marks are in the <tt>trust_marks</tt> claim of its Entity Configuration (<xref target="OpenID.Federation"></xref>, Section 3.1.2). This specification does not carry Trust Marks anywhere else, and does not alter them. A Trust Mark says nothing about covered documents or protocol keys, and is unaffected when they change.</t>
+<t>A covered document that is a JSON object MAY contain the two members defined below. The document makes these statements for the role it describes, and its digest authenticates them. When one origin serves several roles, each role's document makes its own statements.</t>
+<t><xref target="RFC8414"></xref>, Section 2 permits additional metadata parameters, and <xref target="RFC9728"></xref>, Section 3.2 requires consumers to ignore parameters they do not understand. Adding these members therefore does not affect existing consumers.</t>
+
+<section anchor="trust-mark-types"><name><tt>trust_mark_types</tt></name>
+
+<ul spacing="compact">
+<li><tt>trust_mark_types</tt> (OPTIONAL): JSON array of strings. Each element is a <tt>trust_mark_type</tt> that the Entity presents as relevant to the role this document describes.</li>
+</ul>
+<t>An Entity Configuration can hold Trust Marks for many purposes, and <tt>trust_mark_types</tt> selects those that apply to one role. An Entity <em>holds</em> a Trust Mark type in a role when all of the following are true:</t>
+
+<ol spacing="compact">
+<li>Its covered document for that role lists the type in <tt>trust_mark_types</tt>.</li>
+<li>Its Entity Configuration contains a Trust Mark of that type that is valid per <xref target="OpenID.Federation"></xref>, Section 7.3.</li>
+<li>If the Trust Anchor's <tt>trust_mark_issuers</tt> claim lists issuers for that type, the Trust Mark's issuer is one of them.</li>
+</ol>
+<t>A verifier evaluating the Entity in a role considers only the types the Entity holds in that role.</t>
+</section>
+
+<section anchor="trust-mark-types-required"><name><tt>trust_mark_types_required</tt></name>
+
+<ul spacing="compact">
+<li><tt>trust_mark_types_required</tt> (OPTIONAL): JSON object. Each member name is the well-known suffix of the covered document that describes a counterparty role. Each member value is a non-empty JSON array of <tt>trust_mark_type</tt> strings that an Entity in that role MUST hold (<xref target="trust-mark-types"></xref>) for this Entity to deal with it in that role.</li>
+</ul>
+<t>Example: an AAuth resource that accepts requests only from agents whose agent provider holds an accredited-agent-provider Trust Mark. <xref target="example-agent"></xref> shows an agent provider that meets this requirement.</t>
+
+<sourcecode type="json"><![CDATA[{
+  "issuer": "https://bank.example",
+  "jwks_uri": "https://bank.example/.well-known/jwks.json",
+  "trust_mark_types": [
+    "https://openfinance.example/account-servicing"
+  ],
+  "trust_mark_types_required": {
+    "aauth-agent.json": [
+      "https://openfinance.example/agent-provider"
+    ]
+  }
+}
+]]></sourcecode>
+<t><tt>trust_mark_types_required</tt> is for discovery. It lets an agent learn before a call that the resource would refuse its agent provider, and lets an operator learn which Trust Marks it needs to obtain. The Entity enforces its requirements from its own policy, whether or not it publishes them (<xref target="published-requirements"></xref>).</t>
+<t>The well-known suffix identifies a counterparty role at the granularity of one document. A party can act in capacities that its documents do not distinguish, and <tt>trust_mark_types_required</tt> cannot require different Trust Marks for them.</t>
+</section>
+
+<section anchor="verifying-trust-marks"><name>Verifying Trust Marks</name>
+<t>A verifier whose policy requires Trust Marks of a peer in a role first verifies the peer's covered document for that role (<xref target="verification"></xref>). It then checks that the peer holds each required type in that role (<xref target="trust-mark-types"></xref>).</t>
+</section>
+
+<section anchor="errors"><name>Trust Mark Requirement Errors</name>
+<t>An Entity that refuses a counterparty because the counterparty does not hold a type the Entity requires (<xref target="trust-mark-types-required"></xref>) SHOULD return the following error. It returns the error in the JSON error response its protocol uses for a refused request, with that response's HTTP status code:</t>
+
+<ul spacing="compact">
+<li><tt>error</tt>: <tt>trust_mark_required</tt></li>
+<li><tt>entity</tt> (REQUIRED): The Entity Identifier of the counterparty that does not meet the requirement.</li>
+<li><tt>trust_mark_types</tt> (REQUIRED): JSON array of the required <tt>trust_mark_type</tt> values that the counterparty does not hold.</li>
+</ul>
+<t>The <tt>entity</tt> can identify a party other than the requester, such as the requester's agent provider. A party that relays the error relays it unchanged.</t>
+<t>A peer that fails verification (<xref target="verification"></xref>) has not been refused on Trust Marks, and the Entity does not return <tt>trust_mark_required</tt> for it.</t>
+</section>
+</section>
+
+<section anchor="security-considerations"><name>Security Considerations</name>
+
+<section anchor="what-the-trust-chain-attests"><name>What the Trust Chain Attests</name>
+<t>The Trust Chain attests only that the Entity's Federation Entity Keys belong to its Entity Identifier. The Entity itself attests the digests, and therefore its covered documents, its JWK Sets, and the Trust Mark statements in them. A verifier trusts the Entity's statements about its own documents exactly as far as it trusts the Entity's Federation Entity Keys. Only Trust Marks convey accreditation of the Entity by third parties. A Superior's <tt>metadata</tt> and <tt>metadata_policy</tt> do not reach covered documents (<xref target="well-known-bindings"></xref>).</t>
+</section>
+
+<section anchor="dns-and-transport"><name>DNS and Transport</name>
+<t>Once the Trust Chain is validated and the digests match, DNS and TLS serve only as transport and as a redundant check. An attacker who can answer for the origin can withhold documents but cannot substitute them.</t>
+</section>
+
+<section anchor="federation-key-compromise"><name>Federation Key Compromise</name>
+<t>An attacker holding an Entity's Federation Entity Key can issue an Entity Configuration that lists digests of documents the attacker chooses, and so substitute the Entity's protocol keys. This lasts until the Superior removes the key from its Subordinate Statement and Trust Chains cached by verifiers expire. Entities SHOULD protect Federation Entity Keys at least as well as their protocol keys, and SHOULD NOT hold the two in the same place.</t>
+</section>
+
+<section anchor="protocol-key-compromise"><name>Protocol Key Compromise</name>
+<t>An attacker who obtains a protocol key can use it until the Entity removes the key's JWK Set from <tt>jwks_digests</tt> and every Entity Configuration that listed it has expired. The overlap in <xref target="updates"></xref> works against the Entity here: while both the old and the new digest are listed, an attacker who can answer for the origin can serve the superseded JWK Set, and a verifier accepts it. An Entity replacing a compromised key therefore skips the overlap: it issues an Entity Configuration listing only the new digest, and then serves only the new JWK Set. A verifier still holding an earlier Entity Configuration fails to verify the new JWK Set until it re-fetches the Entity Configuration (<xref target="outcomes"></xref>). That failure is the availability cost of skipping the overlap.</t>
+<t>Verifiers holding an unexpired Entity Configuration that lists the compromised key's digest continue to accept it (<xref target="caching"></xref>). The residual exposure is the longest remaining lifetime among the Entity Configurations the Entity has issued, so an Entity SHOULD use an <tt>exp</tt> no longer than the exposure it is willing to carry. There is no revocation signal short of that; OpenID Federation has none for protocol keys, and this specification adds none.</t>
+<t>The same applies to any covered document whose replacement is a revocation rather than an update.</t>
+</section>
+
+<section anchor="trust-anchor-key-rollover"><name>Trust Anchor Key Rollover</name>
+<t>The Trust Anchor's Federation Entity Keys configured in a verifier are its root of trust. The Trust Anchor publishes its next key in its Entity Configuration before signing with it (<xref target="OpenID.Federation"></xref>, Section 11.2). A verifier that does not refresh the Trust Anchor's Entity Configuration within that overlap can no longer validate Trust Chains, and must be re-configured out of band. OpenID Federation defines no hold-down period comparable to <xref target="RFC5011"></xref>, so a compromised current Trust Anchor key can introduce a replacement key that verifiers accept immediately.</t>
+</section>
+
+<section anchor="unauthenticated-content"><name>Unauthenticated Content Before Verification</name>
+<t>A covered document is unauthenticated until its digest matches in step 4 of <xref target="verification"></xref> and the Trust Chain is validated in step 5. Before then, the verifier MUST NOT act on any member of the covered document. This includes <tt>trust_mark_types</tt>, <tt>trust_mark_types_required</tt>, and every URL-valued member: the verifier MUST NOT dereference a URL taken from a covered document before then. Step 6 is placed after step 5 for that reason.</t>
+<t>The fetches in steps 1 and 2 are to locations derived from the peer's identifier (<xref target="peer-identifiers"></xref>), which the verifier holds before it reads anything the peer serves.</t>
+</section>
+
+<section anchor="other-urls-in-covered-documents"><name>Other URLs in Covered Documents</name>
+<t><tt>jwks_digests</tt> authenticates only the JWK Set. For any other URL-valued member of a covered document, the URL is authenticated but the document at that URL is not. A specification that needs such a document authenticated can define a member for its digests (<xref target="well-known-bindings"></xref>).</t>
+</section>
+
+<section anchor="published-requirements"><name>Published Requirements Are Not Enforcement</name>
+<t><tt>trust_mark_types_required</tt> informs counterparties; it does not bind the publisher. Whether a verifier applies this specification to a peer, and which Trust Marks it requires of the peer, comes from the verifier's own configuration, never from the peer's documents. A verifier that applies this specification to a peer MUST NOT fall back to Web PKI trust because the peer's covered document omits <tt>trust_mark_types</tt>, or because the peer serves no Entity Configuration.</t>
+</section>
+
+<section anchor="trust-mark-selection"><name>Trust Mark Selection</name>
+<t><tt>trust_mark_types</tt> narrows which Trust Marks count for a role. It cannot add one, because a listed type counts only with a valid Trust Mark (<xref target="trust-mark-types"></xref>). Where the Trust Mark Issuer offers a Trust Mark Status endpoint (<xref target="OpenID.Federation"></xref>, Section 8.4), the verifier MAY query it.</t>
+</section>
+
+<section anchor="resolution-cost"><name>Resolution Cost</name>
+<t>Trust Chain resolution adds fetches to metadata discovery. An attacker who can cause a verifier to discover many peers can use this to amplify load on the verifier and on Superiors' fetch endpoints. Verifiers SHOULD cache per <xref target="caching"></xref>, and SHOULD bound the rate of Trust Chain resolution.</t>
+</section>
+</section>
+
+<section anchor="privacy-considerations"><name>Privacy Considerations</name>
+<t>Resolving a peer's Trust Chain reveals to the peer's Superiors, through requests to their fetch endpoints, that the verifier is evaluating that peer (<xref target="OpenID.Federation"></xref>, Section 19.3). A verifier that considers this sensitive can use a resolver it operates (<xref target="OpenID.Federation"></xref>, Section 10.6), or cache Subordinate Statements for their full lifetime.</t>
+<t>A Trust Mark in an Entity Configuration is public. An Entity MAY omit from its Entity Configuration any Trust Mark it does not want to disclose.</t>
+</section>
+
+<section anchor="iana-considerations"><name>IANA Considerations</name>
+
+<section anchor="json-web-token-claims"><name>JSON Web Token Claims</name>
+<t>This specification requests registration of the following in the &quot;JSON Web Token Claims&quot; registry established by <xref target="RFC7519"></xref>:</t>
+
+<ul spacing="compact">
+<li>Claim Name: <tt>well_known_bindings</tt></li>
+<li>Claim Description: Digests binding an Entity's well-known documents and JWK Sets to its Entity Configuration</li>
+<li>Change Controller: OpenID Foundation Artifact Binding Working Group - openid-specs-ab@lists.openid.net</li>
+<li>Specification Document(s): <xref target="well-known-bindings"></xref> of this specification</li>
+</ul>
+<t><tt>digest_alg</tt> values are taken from the &quot;Hash Algorithms for HTTP Digest Fields&quot; registry established by <xref target="RFC9530"></xref>.</t>
+</section>
+
+<section anchor="oauth-extensions-error-registry"><name>OAuth Extensions Error Registry</name>
+<t>This specification requests registration of the following in the &quot;OAuth Extensions Error Registry&quot; established by <xref target="RFC6749"></xref>:</t>
+
+<ul spacing="compact">
+<li>Error Name: <tt>trust_mark_required</tt></li>
+<li>Error Usage Location: token error response, resource access error response</li>
+<li>Related Protocol Extension: OpenID Federation Well-Known Binding</li>
+<li>Change Controller: OpenID Foundation Artifact Binding Working Group - openid-specs-ab@lists.openid.net</li>
+<li>Specification Document(s): <xref target="errors"></xref> of this specification</li>
+</ul>
+</section>
+</section>
+
+<section anchor="open-issues"><name>Open Issues</name>
+<t><em>Note: This section is to be removed before publication.</em></t>
+
+<ul spacing="compact">
+<li>Whether to register <tt>trust_mark_types</tt> and <tt>trust_mark_types_required</tt> in the &quot;OAuth Authorization Server Metadata&quot; <xref target="RFC8414"></xref> and &quot;OAuth Protected Resource Metadata&quot; <xref target="RFC9728"></xref> registries.</li>
+<li>Whether members of a <tt>well_known_bindings</tt> member value need a registry, or whether the naming convention in <xref target="well-known-bindings"></xref> is enough.</li>
+</ul>
+</section>
+
+<section anchor="document-history"><name>Document History</name>
+<t><em>Note: This section is to be removed before publication.</em></t>
+
+<ul spacing="compact">
+<li><t>-02</t>
+
+<ul spacing="compact">
+<li>Verification reads no Entity Type metadata, Resolved Metadata, or <tt>metadata_policy</tt>, so a Superior's metadata does not reach covered documents. Removed the Metadata Precedence section and the permission to omit REQUIRED members from Entity Type metadata (<xref target="well-known-bindings"></xref>).</li>
+<li>A verifier that applies this specification performs every step, including Trust Chain validation, and fails closed on any failure. Removed verification without a Trust Chain and proceeding after a failure (<xref target="verification"></xref>, <xref target="outcomes"></xref>).</li>
+<li>Step 6 fetches the covered document's <tt>jwks_uri</tt> after step 5, with no dependence on Resolved Metadata (<xref target="verification"></xref>).</li>
+<li>Verification outcomes reduced to fail closed, non-participation on 404 or 410, retryable fetch failures, and the digest-mismatch re-fetch (<xref target="outcomes"></xref>).</li>
+<li>A covered document is at the Entity Identifier with <tt>/.well-known/</tt> and its suffix appended, beside the Entity Configuration. Removed the section on identifiers with a path (<xref target="peer-identifiers"></xref>, <xref target="why-beside"></xref>).</li>
+<li>The refusing Entity returns <tt>trust_mark_required</tt> itself, rather than a protocol adopting it, and it is registered in the OAuth Extensions Error Registry (<xref target="errors"></xref>).</li>
+<li><tt>trust_mark_types_required</tt> no longer refers finer-grained requirements to protocols (<xref target="trust-mark-types-required"></xref>).</li>
+<li>Examples use AAuth and Web Bot Auth, and declare <tt>federation_entity</tt> with <tt>organization_name</tt> (<xref target="examples"></xref>).</li>
+</ul></li>
+<li><t>-01</t>
+
+<ul spacing="compact">
+<li>Moved the <tt>jwks_uri</tt> fetch after the covered document's digest check, so no URL from an unauthenticated document is dereferenced (<xref target="verification"></xref>, <xref target="unauthenticated-content"></xref>).</li>
+<li>Added a Metadata Precedence section: Resolved Metadata governs members it carries, and Entity Type metadata MAY omit members a covered document carries.</li>
+<li>Added <xref target="peer-identifiers"></xref>: a protocol whose peer identifier is not an <tt>https</tt> URL defines the mapping to an Entity Identifier.</li>
+<li>Added <xref target="outcomes"></xref>: fail closed, transient versus authoritative failures, and at most one rate-limited Entity Configuration re-fetch on a digest mismatch. Resolves the first open issue of -00.</li>
+<li>Added <xref target="protocol-key-compromise"></xref>: revocation skips the update overlap, and residual exposure is the Entity Configuration lifetime.</li>
+<li>Scoped <tt>trust_mark_types_required</tt> to role at document granularity (<xref target="trust-mark-types-required"></xref>).</li>
+<li>Named the convention for extension members that carry digests of a URL-valued member (<xref target="well-known-bindings"></xref>).</li>
+<li>A <tt>metadata_policy</tt> that marks a member <tt>essential</tt> requires it in Entity Type metadata; the permission to omit covers only members no policy requires (<xref target="well-known-bindings"></xref>).</li>
+<li>A verifier whose policy requires federation verification fetches <tt>jwks_uri</tt> only after the Trust Chain validates (<xref target="verification"></xref>).</li>
+<li>Stated the key source when Resolved Metadata carries <tt>jwks</tt>, <tt>signed_jwks_uri</tt>, or <tt>jwks_uri</tt>.</li>
+<li>Members whose value must equal the Entity Identifier, such as <tt>issuer</tt>, may appear in both Entity Type metadata and the covered document.</li>
+<li>A 404 or 410 for the Entity Configuration is authoritative non-participation; transient failures may be cached briefly as failures (<xref target="outcomes"></xref>).</li>
+<li>Stated what verification detects when the verifier's policy does not require it.</li>
+<li>Editorial: BCP 14 boilerplate, parenthesized cross-references.</li>
+</ul></li>
+<li><t>-00</t>
+
+<ul spacing="compact">
+<li>Initial draft.</li>
+</ul></li>
+</ul>
+</section>
+
+<section anchor="acknowledgments"><name>Acknowledgments</name>
+<t>TBD</t>
+</section>
+
+</middle>
+
+<back>
+<references><name>References</name>
+<references><name>Normative References</name>
+<reference anchor="OpenID.Federation" target="https://openid.net/specs/openid-federation-1_1.html">
+  <front>
+    <title>OpenID Federation 1.1</title>
+    <author fullname="Roland Hedberg" initials="R." surname="Hedberg">
+      <organization>independent</organization>
+    </author>
+    <author fullname="Michael B. Jones" initials="M.B." surname="Jones" role="editor">
+      <organization>Self-Issued Consulting</organization>
+    </author>
+    <author fullname="Giuseppe De Marco" initials="G." surname="De Marco">
+      <organization>independent</organization>
+    </author>
+    <author fullname="Andreas Åkre Solberg" initials="A.Å." surname="Solberg">
+      <organization>Sikt</organization>
+    </author>
+    <author fullname="John Bradley" initials="J." surname="Bradley">
+      <organization>Yubico</organization>
+    </author>
+    <author fullname="Vladimir Dzhuvinov" initials="V." surname="Dzhuvinov">
+      <organization>Connect2id</organization>
+    </author>
+    <date year="2026" month="May" day="5"></date>
+  </front>
+</reference>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.2119.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.6749.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.7515.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.7519.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.8174.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.8414.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.8615.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.9110.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.9111.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.9530.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.9728.xml"/>
+</references>
+<references><name>Informative References</name>
+<reference anchor="I-D.hardt-oauth-aauth-protocol" target="https://datatracker.ietf.org/doc/draft-hardt-oauth-aauth-protocol">
+  <front>
+    <title>AAuth Protocol</title>
+    <author fullname="Dick Hardt" initials="D." surname="Hardt">
+      <organization>Hellō</organization>
+    </author>
+    <date year="2026"></date>
+  </front>
+</reference>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml3/reference.I-D.ietf-webbotauth-httpsig-protocol.xml"/>
+<reference anchor="OpenID.Federation.Connect" target="https://openid.net/specs/openid-federation-connect-1_1.html">
+  <front>
+    <title>OpenID Federation for OpenID Connect 1.1</title>
+    <author fullname="Roland Hedberg" initials="R." surname="Hedberg">
+      <organization>independent</organization>
+    </author>
+    <author fullname="Michael B. Jones" initials="M.B." surname="Jones" role="editor">
+      <organization>Self-Issued Consulting</organization>
+    </author>
+    <author fullname="Giuseppe De Marco" initials="G." surname="De Marco">
+      <organization>independent</organization>
+    </author>
+    <author fullname="Andreas Åkre Solberg" initials="A.Å." surname="Solberg">
+      <organization>Sikt</organization>
+    </author>
+    <author fullname="John Bradley" initials="J." surname="Bradley">
+      <organization>Yubico</organization>
+    </author>
+    <author fullname="Vladimir Dzhuvinov" initials="V." surname="Dzhuvinov">
+      <organization>Connect2id</organization>
+    </author>
+    <date year="2026" month="May" day="5"></date>
+  </front>
+</reference>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.5011.xml"/>
+</references>
+</references>
+
+<section anchor="examples"><name>Examples</name>
+<t>Digest values are illustrative. Entity Configurations are shown as JWT Claims Sets. In each, <tt>jwks</tt> holds the Entity's Federation Entity Keys, and <tt>jwks_digests</tt> binds the JWK Set that holds its protocol keys. AAuth and Web Bot Auth define no Entity Type, so each Entity Configuration declares <tt>federation_entity</tt> (<xref target="well-known-bindings"></xref>).</t>
+
+<section anchor="example-agent"><name>AAuth Agent Provider</name>
+<t>Entity Configuration of an AAuth agent provider, served at <tt>https://ap.example/.well-known/openid-federation</tt>. It holds the accredited-agent-provider Trust Mark type in its agent provider role, so it meets the requirement of the resource in <xref target="trust-mark-types-required"></xref>.</t>
+
+<sourcecode type="json"><![CDATA[{
+  "iss": "https://ap.example",
+  "sub": "https://ap.example",
+  "iat": 1794355200,
+  "exp": 1794441600,
+  "jwks": {
+    "keys": [
+      {
+        "kty": "EC",
+        "crv": "P-256",
+        "kid": "fed-2026-11",
+        "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+        "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
+      }
+    ]
+  },
+  "authority_hints": ["https://ta.example"],
+  "metadata": {
+    "federation_entity": {
+      "organization_name": "Example Assistant Inc."
+    }
+  },
+  "well_known_bindings": {
+    "aauth-agent.json": {
+      "digests": [
+        "O-YmLY31Z3ljOBWYLt1JjjI0xbOMNA2HVuGDeHwYJAo"
+      ],
+      "jwks_digests": [
+        "HRb-DHuBwopK4jeYA9XkP7OPK_u7kxeth9NSptaj8r4"
+      ]
+    }
+  },
+  "trust_marks": [
+    {
+      "trust_mark_type":
+        "https://openfinance.example/agent-provider",
+      "trust_mark": "eyJ0eXAiOiJ0cnVzdC1tYXJrK2p3dCIs..."
+    }
+  ]
+}
+]]></sourcecode>
+<t>The agent provider's metadata is in its covered document, at <tt>https://ap.example/.well-known/aauth-agent.json</tt>:</t>
+
+<sourcecode type="json"><![CDATA[{
+  "issuer": "https://ap.example",
+  "jwks_uri": "https://ap.example/.well-known/jwks.json",
+  "name": "Example Assistant",
+  "trust_mark_types": [
+    "https://openfinance.example/agent-provider"
+  ]
+}
+]]></sourcecode>
+</section>
+
+<section anchor="example-resource"><name>AAuth Resource</name>
+<t>Excerpt of the Entity Configuration of the resource in <xref target="trust-mark-types-required"></xref>, served at <tt>https://bank.example/.well-known/openid-federation</tt>. Its covered document lists the account-servicing type, and the Trust Mark here completes what it needs to hold that type in its resource role (<xref target="trust-mark-types"></xref>).</t>
+
+<sourcecode type="json"><![CDATA["metadata": {
+  "federation_entity": {
+    "organization_name": "Example Bank"
+  }
+},
+"well_known_bindings": {
+  "aauth-resource.json": {
+    "digests": [
+      "xghE89DclS2ArTw7gSvMnNCdhxR94zJ6dSvAS8CSXiE"
+    ],
+    "jwks_digests": [
+      "OpHXW1JuZaCwv6-hjpEq2A6w0HoObL6tePwr86Gs1H4"
+    ]
+  }
+},
+"trust_marks": [
+  {
+    "trust_mark_type":
+      "https://openfinance.example/account-servicing",
+    "trust_mark": "eyJ0eXAiOiJ0cnVzdC1tYXJrK2p3dCIs..."
+  }
+]
+]]></sourcecode>
+</section>
+
+<section anchor="aauth-person-server"><name>AAuth Person Server</name>
+<t>Excerpt of the Entity Configuration of an AAuth Person Server, served at <tt>https://ps.example/.well-known/openid-federation</tt>, during a protocol key rotation (<xref target="updates"></xref>). <tt>jwks_digests</tt> holds the digests of the current and the replacement JWK Set.</t>
+
+<sourcecode type="json"><![CDATA["metadata": {
+  "federation_entity": {
+    "organization_name": "Example Identity Inc."
+  }
+},
+"well_known_bindings": {
+  "aauth-person.json": {
+    "digests": [
+      "ZSfJNhovRpxSda_LXQblMBM2fNIxmV3hPcchhxE4g4I"
+    ],
+    "jwks_digests": [
+      "pUy6FU8E5nvRlZ03W9oFI02hXALOn9p65Gmh05LtEZQ",
+      "2wqEXWiqltPQ5Vr3zaudefAwhTdmRGz8yvlGrtcSVys"
+    ]
+  }
+}
+]]></sourcecode>
+<t>The covered document at <tt>https://ps.example/.well-known/aauth-person.json</tt>:</t>
+
+<sourcecode type="json"><![CDATA[{
+  "issuer": "https://ps.example",
+  "auth_token_endpoint": "https://ps.example/token",
+  "person_token_endpoint": "https://ps.example/person",
+  "jwks_uri": "https://ps.example/.well-known/jwks.json"
+}
+]]></sourcecode>
+</section>
+
+<section anchor="example-web-bot-auth"><name>Web Bot Auth Key Directory</name>
+<t>A Web Bot Auth agent publishes its keys at <tt>https://agent.example/.well-known/http-message-signatures-directory</tt> (<xref target="I-D.ietf-webbotauth-httpsig-protocol"></xref>, Section 8.1). That covered document is itself a JWK Set, so it has no <tt>jwks_uri</tt>, and its entry has only <tt>digests</tt>. The keys in it are the agent's protocol keys. Excerpt of the Entity Configuration, served at <tt>https://agent.example/.well-known/openid-federation</tt>:</t>
+
+<sourcecode type="json"><![CDATA["metadata": {
+  "federation_entity": {
+    "organization_name": "Example Crawler Inc."
+  }
+},
+"well_known_bindings": {
+  "http-message-signatures-directory": {
+    "digests": [
+      "QFsRg42H_jf5dbtcwBPOphZDx3fuDt8LsQ6gumTzOoQ"
+    ]
+  }
+}
+]]></sourcecode>
+<t>The covered document:</t>
+
+<sourcecode type="json"><![CDATA[{
+  "keys": [
+    {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "kid": "NFcWBst6DXG-N35nHdzMrioWntdzNZghQSkjHNMMSjw",
+      "x": "JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs"
+    }
+  ]
+}
+]]></sourcecode>
+</section>
+
+<section anchor="example-collocated"><name>Collocated Roles</name>
+<t>An AAuth origin that is both an access server and a resource lists one covered document per role. AAuth identifies both roles by the same <tt>issuer</tt>, so both documents are beside one Entity Configuration (<xref target="peer-identifiers"></xref>). Each document makes its own Trust Mark statements. Both reference the same JWK Set, so their <tt>jwks_digests</tt> are equal.</t>
+
+<sourcecode type="json"><![CDATA["well_known_bindings": {
+  "aauth-access.json": {
+    "digests": [
+      "DzTlzOI0wxzHdCD43RS-AdGY3RB4KX4VB0T3k73D7_Q"
+    ],
+    "jwks_digests": [
+      "tUGsanRBidFVjcN7TNR0U4GpwLNg-9JEcGgooLMMBhY"
+    ]
+  },
+  "aauth-resource.json": {
+    "digests": [
+      "xOKnpnaLGfEscsd0LtJ2KO7io1UqbfB5QnlHIlv0jL0"
+    ],
+    "jwks_digests": [
+      "tUGsanRBidFVjcN7TNR0U4GpwLNg-9JEcGgooLMMBhY"
+    ]
+  }
+}
+]]></sourcecode>
+</section>
+</section>
+
+<section anchor="design-rationale"><name>Design Rationale</name>
+
+<section anchor="why-claim"><name>Why a Claim and Not Metadata</name>
+<t>Metadata in OpenID Federation is subject to the Entity's Superiors. A Superior can supply or override metadata parameters in its Subordinate Statement and constrain them with <tt>metadata_policy</tt>, and verifiers use the resulting Resolved Metadata (<xref target="OpenID.Federation"></xref>, Section 6.1). The digests are the Entity's own statements about documents only it serves. A Superior that supplied or altered them would have to coordinate every document update and key rotation with the Entity (<xref target="updates"></xref>), which is the dependency this specification removes (<xref target="why-entity-signs"></xref>). A Superior that constrained <tt>digest_alg</tt> would add little, since a verifier enforces the algorithms it accepts from its own policy.</t>
+<t>A claim in the Entity Configuration is signed only by the Entity and is outside metadata policy, as <tt>jwks</tt> and <tt>trust_marks</tt> are. It also belongs to no Entity Type, so a verifier finds the entry for a document by its well-known suffix alone. No mapping from protocols to Entity Types is needed, and no per-protocol profile.</t>
+<t>The same reasoning applies to the covered documents. Verification reads no Entity Type metadata (<xref target="well-known-bindings"></xref>), so a Superior's <tt>metadata</tt> and <tt>metadata_policy</tt> cannot supply, override, or constrain a member of a covered document. The Entity alone attests what it serves.</t>
+</section>
+
+<section anchor="why-keyed-by-well-known-suffix"><name>Why Keyed by Well-Known Suffix</name>
+<t>The well-known suffix is the one identifier every covered document already has. It is registered in the IANA &quot;Well-Known URIs&quot; registry <xref target="RFC8615"></xref>, and the verifier holds it from the discovery step it is already performing.</t>
+</section>
+
+<section anchor="why-the-claim-does-not-state-locations"><name>Why the Claim Does Not State Locations</name>
+<t>The verifier derives the location of each covered document, and of the Entity Configuration, from the Entity Identifier (<xref target="peer-identifiers"></xref>). A location in the claim would be a second source that could disagree with the first.</t>
+</section>
+
+<section anchor="why-beside"><name>Why Covered Documents Are Beside the Entity Configuration</name>
+<t>The Entity Configuration's location is fixed. A Superior names the Entity only by its Entity Identifier, in the <tt>sub</tt> of its Subordinate Statement, and every party that needs the Entity Configuration derives its location from that identifier (<xref target="OpenID.Federation"></xref>, Section 9). This includes Trust Chain resolution (Section 10.1), Entity Statement validation (Section 3.2), and resolvers (Section 8.3). Section 9 permits exceptions for Leaf Entities, but not for an Entity Configuration that declares <tt>federation_entity</tt>.</t>
+<t>The covered document therefore goes to the Entity Configuration. Placing it at the Entity Identifier with <tt>/.well-known/</tt> and its suffix appended gives the verifier one rule for both fetches, and keeps everything the Entity serves under this specification within its Entity Identifier.</t>
+<t><xref target="RFC8414"></xref>, Section 3.1 and <xref target="RFC9728"></xref>, Section 3.1 instead insert the well-known path before the identifier's path. For an identifier with a path, that location is outside the Entity Identifier, and those documents cannot be covered. For <tt>openid-configuration</tt>, <xref target="RFC8414"></xref>, Section 5 allows both locations during a transition. Verifiers following the two specifications then fetch different copies, while <tt>well_known_bindings</tt> has one entry for the suffix.</t>
+<t>An identifier with no path is unaffected: every construction gives the same URL.</t>
+</section>
+
+<section anchor="why-entity-signs"><name>Why the Entity Signs the Digests</name>
+<t>The alternative is to carry digests in a Trust Mark issued by the Trust Anchor or an accreditation body. That would make every key rotation and metadata change a request to a third party. Accreditation changes rarely; keys and metadata change routinely. Putting the digests in the Entity's own Entity Configuration keeps routine changes self-service, while the Superior still controls which Federation Entity Keys speak for the Entity. Trust Marks carry accreditation only.</t>
+</section>
+
+<section anchor="why-not-sign-the-documents"><name>Why Not Sign the Documents</name>
+<t><xref target="RFC8414"></xref> and <xref target="RFC9728"></xref> offer <tt>signed_metadata</tt>, OpenID Federation offers <tt>signed_jwks_uri</tt> (<xref target="OpenID.Federation"></xref>, Section 5.2.1), and any document could carry a detached JWS (<xref target="RFC7515"></xref>, Appendix F). Each has two costs. Servers must produce and serve signed variants of documents they serve today as plain JSON. Verifiers must handle two formats, each rooted in a different key. With digests, an Entity joins a federation by publishing an Entity Configuration, and nothing it already serves changes except the optional Trust Mark members.</t>
+<t>For a JWK Set, the three ways OpenID Federation can bind it compare as follows:</t>
+<table>
+<thead>
+<tr>
+<th>Binding</th>
+<th>JWK Set as served</th>
+<th>On protocol key rotation</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td><tt>jwks</tt> in Entity Type metadata</td>
+<td>Not served separately</td>
+<td>Entity re-signs its Entity Configuration, or Superior re-issues its Subordinate Statement if the Superior supplies it</td>
+</tr>
+
+<tr>
+<td><tt>signed_jwks_uri</tt></td>
+<td>JWT signed with a Federation Entity Key</td>
+<td>Entity re-signs the JWK Set JWT</td>
+</tr>
+
+<tr>
+<td><tt>jwks_digests</tt></td>
+<td>Plain JSON, unchanged</td>
+<td>Entity re-signs its Entity Configuration (<xref target="updates"></xref>)</td>
+</tr>
+</tbody>
+</table><t>With <tt>jwks_digests</tt>, verifiers that do not use OpenID Federation fetch the same JWK Set at the same URL. The Entity keeps one JWK Set, whether or not a given verifier checks the binding.</t>
+</section>
+
+<section anchor="why-arrays-of-digests"><name>Why Arrays of Digests</name>
+<t>A digest pins one version of a document, and verifiers cache Entity Configurations for their lifetime. Listing old and new digests together lets the Entity pre-publish the new digest, as OpenID Federation pre-publishes a Trust Anchor's next key. The alternative is to require verifiers to re-fetch on mismatch. That shifts the cost to every verifier and creates a forced-fetch vector, so a verifier MAY re-fetch at most once per mismatch, rate-limited per Entity (<xref target="outcomes"></xref>), and the overlap is what keeps that rare.</t>
+</section>
+
+<section anchor="why-digest-alg-and-base64url"><name>Why <tt>digest_alg</tt> and base64url</name>
+<t>Base64url values match other digests in JOSE documents (<tt>x5t#S256</tt>, <tt>jkt</tt>). One <tt>digest_alg</tt> per covered document, defaulting to <tt>sha-256</tt>, names the algorithm once rather than in every value, using names from the <xref target="RFC9530"></xref> registry. The cost is that changing a document's algorithm is a cutover rather than an overlap.</t>
+</section>
+
+<section anchor="why-the-binding-stands-apart-from-trust-marks"><name>Why the Binding Stands Apart from Trust Marks</name>
+<t>Binding keys to an Entity Identifier and accrediting the Entity are separate questions, answered by different parties on different schedules. The Trust Chain answers the first; Trust Marks answer the second. A deployment that wants federation-rooted protocol keys and has no accreditation scheme uses the binding alone. The Trust Mark members are defined here because their authentication depends on the binding, not because the binding depends on them.</t>
+</section>
+
+<section anchor="why-the-document-states-its-trust-marks"><name>Why the Document States Its Trust Marks</name>
+<t>The role a Trust Mark accredits is described by the protocol's own document. Putting <tt>trust_mark_types</tt> and <tt>trust_mark_types_required</tt> in that document keeps each statement with its role, so each role on a shared origin states its own. Carrying them in the Entity Configuration instead would separate them from the role they describe.</t>
+</section>
+
+<section anchor="why-json-objects-only"><name>Why JSON Objects Only</name>
+<t>The Trust Mark members need a document that can carry named members. Documents in other formats can still be covered by digest, but cannot make Trust Mark statements.</t>
+</section>
+
+<section anchor="why-requirements-are-keyed-by-well-known-suffix"><name>Why Requirements Are Keyed by Well-Known Suffix</name>
+<t>A server often deals with counterparties in several roles, and may require different accreditation of each. The counterparty's well-known suffix names the role its document describes, without another identifier. It is also the suffix of the document in which the counterparty lists its own <tt>trust_mark_types</tt>. This is role at document granularity, which is as far as the suffix reaches (<xref target="trust-mark-types-required"></xref>).</t>
+</section>
+</section>
+
+</back>
+
+</rfc>
