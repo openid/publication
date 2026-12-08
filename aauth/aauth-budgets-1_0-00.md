@@ -24,7 +24,7 @@ organization = "Hellō"
 
 %%%
 
-<reference anchor="AAuth.Protocol" target="https://openid.net/specs/aauth-protocol-1_0.html">
+<reference anchor="AAuth.Protocol" target="https://openid.github.io/aauth-protocol/main.html">
   <front>
     <title>AAuth Protocol 1.0</title>
     <author initials="D." surname="Hardt" fullname="Dick Hardt" role="editor">
@@ -33,7 +33,7 @@ organization = "Hellō"
   </front>
 </reference>
 
-<reference anchor="OpenID.SignatureKeys" target="https://openid.net/specs/openid-signature-keys-1_0.html">
+<reference anchor="OpenID.SignatureKeys" target="https://openid.github.io/signature-keys/main.html">
   <front>
     <title>OpenID Signature Keys 1.0</title>
     <author initials="D." surname="Hardt" fullname="Dick Hardt" role="editor">
@@ -45,7 +45,7 @@ organization = "Hellō"
   </front>
 </reference>
 
-<reference anchor="AAuth.R3" target="https://openid.net/specs/aauth-r3-1_0.html">
+<reference anchor="AAuth.R3" target="https://openid.github.io/aauth-r3/main.html">
   <front>
     <title>AAuth Rich Resource Requests (R3) 1.0</title>
     <author initials="D." surname="Hardt" fullname="Dick Hardt" role="editor">
