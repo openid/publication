@@ -58,7 +58,7 @@ organization = "Hellō"
   </front>
 </reference>
 
-<reference anchor="OpenID.SignatureKeys" target="https://openid.net/specs/openid-signature-keys-1_0.html">
+<reference anchor="OpenID.SignatureKeys" target="https://openid.github.io/signature-keys/main.html">
   <front>
     <title>OpenID Signature Keys 1.0</title>
     <author initials="D." surname="Hardt" fullname="Dick Hardt" role="editor">
@@ -80,7 +80,7 @@ organization = "Hellō"
   </front>
 </reference>
 
-<reference anchor="AAuth.R3" target="https://openid.net/specs/aauth-r3-1_0.html">
+<reference anchor="AAuth.R3" target="https://openid.github.io/aauth-r3/main.html">
   <front>
     <title>AAuth Rich Resource Requests (R3) 1.0</title>
     <author initials="D." surname="Hardt" fullname="Dick Hardt" role="editor">
@@ -116,7 +116,7 @@ organization = "Hellō"
   </front>
 </reference>
 
-<reference anchor="AAuth.Events" target="https://openid.net/specs/aauth-events-1_0.html">
+<reference anchor="AAuth.Events" target="https://openid.github.io/aauth-events/main.html">
   <front>
     <title>AAuth Events 1.0</title>
     <author initials="D." surname="Hardt" fullname="Dick Hardt" role="editor">
@@ -125,7 +125,7 @@ organization = "Hellō"
   </front>
 </reference>
 
-<reference anchor="AAuth.Budgets" target="https://openid.net/specs/aauth-budgets-1_0.html">
+<reference anchor="AAuth.Budgets" target="https://openid.github.io/aauth-budgets/main.html">
   <front>
     <title>AAuth Budgets 1.0</title>
     <author initials="D." surname="Hardt" fullname="Dick Hardt" role="editor">
@@ -144,7 +144,7 @@ organization = "Hellō"
   </front>
 </reference>
 
-<reference anchor="AAuth.Supervision" target="https://openid.net/specs/aauth-supervision-1_0.html">
+<reference anchor="AAuth.Supervision" target="https://openid.github.io/aauth-supervision/main.html">
   <front>
     <title>AAuth Supervision 1.0</title>
     <author initials="D." surname="Hardt" fullname="Dick Hardt" role="editor">
