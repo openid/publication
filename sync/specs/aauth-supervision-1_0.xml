@@ -1,0 +1,937 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- name="GENERATOR" content="github.com/mmarkdown/mmark Mmark Markdown Processor - mmark.miek.nl" -->
+<rfc version="3" ipr="none" docName="aauth-supervision-1_0" submissionType="IETF" category="std" xml:lang="en" xmlns:xi="http://www.w3.org/2001/XInclude" indexInclude="true">
+
+<front>
+<title abbrev="AAuth-Supervision">AAuth Supervision 1.0 – draft 00</title><seriesInfo value="aauth-supervision-1_0" status="standard" name="Internet-Draft"></seriesInfo>
+<author role="editor" initials="D." surname="Hardt" fullname="Dick Hardt"><organization>Hellō</organization><address><postal><street></street>
+</postal><email>dick.hardt@gmail.com</email>
+</address></author><date year="2026" month="December" day="6"></date>
+<area>Internet</area>
+<workgroup>OpenID AAuth</workgroup>
+<keyword>agent</keyword>
+<keyword>supervision</keyword>
+<keyword>governance</keyword>
+<keyword>mission</keyword>
+<keyword>consent</keyword>
+<keyword>http</keyword>
+<keyword>identity</keyword>
+
+<abstract>
+<t>This document defines AAuth Supervision — the interface between a Person Server (PS) and a Supervision Server (SS) under the AAuth Protocol (<xref target="AAuth.Protocol"></xref>). The AAuth Protocol names a Supervisor that evaluates each act an agent asks its PS to authorize: the person by default, or a supervision server the PS consults on the person's behalf. This document specifies how a person connects a supervision server to their PS, how the PS puts each decision to it, how the server answers, and how the PS tells it what happened.</t>
+</abstract>
+
+<note><name>Discussion Venues</name>
+<t>[[ To be removed from the final specification ]]</t>
+<t>Discussion of this specification takes place in the OpenID Foundation AAuth Working Group, on the openid-specs-aauth mailing list (<eref target="https://lists.openid.net/mailman/listinfo/openid-specs-aauth">https://lists.openid.net/mailman/listinfo/openid-specs-aauth</eref>).</t>
+<t>Source for this draft and an issue tracker can be found at <eref target="https://github.com/openid/aauth-supervision">https://github.com/openid/aauth-supervision</eref>.</t>
+</note>
+
+</front>
+
+<middle>
+
+<section anchor="introduction"><name>Introduction</name>
+
+<section anchor="the-supervisor"><name>The Supervisor</name>
+<t>The AAuth Protocol concentrates the judgment about what an agent may do at the person server. The PS has the mission the person approved, the agent's justification for each request, the log of what the agent has done, and a channel to the person. It decides whether to issue a person token, whether to issue or federate an auth token, whether an agent may take an action no remote resource governs, and whether a mission proposal, update, or completion is acceptable.</t>
+<t>The protocol calls the party that makes those decisions the Supervisor, and says that it is the person by default, or a supervision server the PS delegates to (<xref target="AAuth.Protocol"></xref>, Roles). A person with one agent and a handful of missions answers each question themselves. A person with many agents working around the clock cannot, and an organization that governs its members' agents by policy will not. Supervision is the layer where a standing policy, a rules engine, or a model applying the person's preferences answers on the person's behalf, and asks the person only when it cannot.</t>
+</section>
+
+<section anchor="what-this-document-defines"><name>What This Document Defines</name>
+<t>This document defines the supervision server (SS) role and the protocol between a PS and an SS:</t>
+
+<ul spacing="compact">
+<li><strong>Metadata</strong> the SS publishes so a PS can find its endpoints and, when it signs its decisions, its keys.</li>
+<li><strong>Connect</strong>, by which a PS establishes that a person has chosen this SS.</li>
+<li><strong>Supervision requests</strong>, which the PS makes for every act it would otherwise put to the person: a mission proposal, update, or completion; a person token, auth token, or permission request.</li>
+<li><strong>Supervision decisions</strong>, the SS's answers: allow, deny, or ask the person; with clarification of the agent where the SS needs it.</li>
+<li><strong>Events</strong>, by which the PS tells the SS what it did and what the person decided.</li>
+</ul>
+<t>A PS that has an SS configured for an agent makes no supervision decision of its own for that agent. It relays, records, and enforces. That is the property this document is built around: the PS is the protocol party, and the SS is the policy party, and the person can change the second without touching the first.</t>
+</section>
+
+<section anchor="out-of-scope"><name>Out of Scope</name>
+<t>Revocation of missions, agents, and person tokens is at the PS, by the parties the AAuth Protocol names, and is not a supervision decision. Reading and managing missions by parties other than the owning agent is the PS's <tt>mission_control_endpoint</tt>, which a companion specification defines. How an SS forms its policy — from rules the person wrote, from what the person decided before, from a model — is the SS's own. This document defines what the SS is asked and what it may answer, not how it decides.</t>
+</section>
+</section>
+
+<section anchor="conventions-and-definitions"><name>Conventions and Definitions</name>
+<t>The key words &quot;MUST&quot;, &quot;MUST NOT&quot;, &quot;REQUIRED&quot;, &quot;SHALL&quot;, &quot;SHALL NOT&quot;, &quot;SHOULD&quot;, &quot;SHOULD NOT&quot;, &quot;RECOMMENDED&quot;, &quot;NOT RECOMMENDED&quot;, &quot;MAY&quot;, and &quot;OPTIONAL&quot; in this document are to be interpreted as described in BCP 14 <xref target="RFC2119"></xref> <xref target="RFC8174"></xref> when, and only when, they appear in all capitals, as shown here.</t>
+</section>
+
+<section anchor="terminology"><name>Terminology</name>
+<t>Terms defined in <xref target="AAuth.Protocol"></xref> are used here with the same meaning. In particular: Agent, Agent Token, Person Server (PS), Person Token, Auth Token, Resource Token, Mission, Mission Log, Supervisor, Supervision, HTTP Sig, and Deferred Response.</t>
+<t>This document additionally uses:</t>
+
+<ul spacing="compact">
+<li><strong>Supervision Server (SS)</strong>: A server the person has connected to their PS, which the PS consults for every supervision decision concerning the agents routed to it.</li>
+<li><strong>Supervision Request</strong>: A signed request from the PS to the SS putting one act to it for decision.</li>
+<li><strong>Supervision Decision</strong>: A terminal answer to a supervision request: <tt>allow</tt>, <tt>deny</tt>, or <tt>ask</tt>. An SS may also answer with a clarification, which is not terminal <xref target="decisions"></xref>.</li>
+<li><strong>Supervision Decision Identifier (<tt>sdi</tt>)</strong>: An identifier the PS mints for each supervision request, by which the request, its decision, what the person then decided, and any token issued under it are tied together.</li>
+<li><strong>Event</strong>: A signed request from the PS to the SS reporting something that happened, which the SS acknowledges and does not decide.</li>
+<li><strong>Deciding SS</strong>: For a given agent, the one SS the PS consults. The person configures which SS decides for which agent <xref target="routing"></xref>.</li>
+</ul>
+</section>
+
+<section anchor="protocol-overview"><name>Protocol Overview</name>
+<t>An agent makes a request of its PS, as the AAuth Protocol defines. Instead of deciding, the PS puts the act to the agent's deciding SS. The SS answers, and the PS acts on the answer: it issues the token, denies the agent, or asks the person. Afterwards the PS tells the SS what it did.</t>
+
+<sourcecode type="ascii-art"><![CDATA[Agent                PS                        SS                Person
+  |                   |                         |                   |
+  | request           |                         |                   |
+  |------------------>|                         |                   |
+  |                   | supervision request     |                   |
+  |                   |------------------------>|                   |
+  |                   |                         |                   |
+  |                   |     allow / deny / ask  |                   |
+  |                   |<------------------------|                   |
+  |                   |                         |                   |
+  |                   | [on ask] present        |                   |
+  |                   |-------------------------------------------->|
+  |                   |                         |          decision |
+  |                   |<--------------------------------------------|
+  |                   |                         |                   |
+  | token / denial    |                         |                   |
+  |<------------------|                         |                   |
+  |                   | event: what happened    |                   |
+  |                   |------------------------>|                   |
+  |                   |              201        |                   |
+  |                   |<------------------------|                   |
+]]></sourcecode>
+<t>{: #fig-overview title=&quot;Supervision Overview&quot;}</t>
+<t>Three endpoints at the SS carry this, cut by the kind of answer each gives <xref target="why-three-endpoints"></xref>:</t>
+<table>
+<thead>
+<tr>
+<th>Endpoint</th>
+<th>Carries</th>
+<th>Answers with</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td><tt>mission_endpoint</tt></td>
+<td>The mission itself changing: proposal, update, completion; and the PS's report of approval and termination</td>
+<td>A mission-shaped decision, or <tt>201</tt> for a report</td>
+</tr>
+
+<tr>
+<td><tt>decision_endpoint</tt></td>
+<td>An act under the person's authority: a person token, auth token, or permission request</td>
+<td>A supervision decision</td>
+</tr>
+
+<tr>
+<td><tt>event_endpoint</tt></td>
+<td>What happened: tokens issued, what the person decided, audit records, interactions relayed, agents bound, revocations received</td>
+<td><tt>201</tt></td>
+</tr>
+</tbody>
+</table><t>A fourth, <tt>connect_endpoint</tt>, is used once per person to establish the pairing <xref target="connect"></xref>.</t>
+</section>
+
+<section anchor="ss-metadata"><name>Supervisor Metadata</name>
+<t>An SS publishes its metadata at <tt>/.well-known/aauth-supervisor.json</tt>:</t>
+
+<sourcecode type="json"><![CDATA[{
+  "issuer": "https://ss.example",
+  "name": "Example Supervisor",
+  "connect_endpoint": "https://ss.example/connect",
+  "mission_endpoint": "https://ss.example/mission",
+  "decision_endpoint": "https://ss.example/decision",
+  "event_endpoint": "https://ss.example/event",
+  "jwks_uri": "https://ss.example/.well-known/jwks.json"
+}
+]]></sourcecode>
+
+<ul spacing="compact">
+<li><tt>issuer</tt> (REQUIRED): The SS's HTTPS URL, conforming to the server identifier requirements of <xref target="AAuth.Protocol"></xref>. It is the <tt>id</tt> the SS signs with <xref target="signed-decisions"></xref> and the value the person gives their PS to register it.</li>
+<li><tt>name</tt> (OPTIONAL): A display name the PS MAY show the person.</li>
+<li><tt>connect_endpoint</tt> (REQUIRED): URL where a PS connects a person <xref target="connect"></xref>.</li>
+<li><tt>mission_endpoint</tt> (REQUIRED): URL where a PS puts mission proposals, updates, and completions, and reports approvals and terminations <xref target="mission-endpoint"></xref>.</li>
+<li><tt>decision_endpoint</tt> (REQUIRED): URL where a PS puts token and permission requests <xref target="decision-endpoint"></xref>.</li>
+<li><tt>event_endpoint</tt> (REQUIRED): URL where a PS reports what happened <xref target="event-endpoint"></xref>.</li>
+<li><tt>jwks_uri</tt> (OPTIONAL): URL of the SS's JSON Web Key Set. An SS that publishes one signs its decisions <xref target="signed-decisions"></xref>. An SS that does not is a plain JSON responder, and the PS's record of its decisions rests on the PS's word alone.</li>
+</ul>
+<t>The common metadata fields of <xref target="AAuth.Protocol"></xref> (<tt>description</tt>, <tt>logo_uri</tt>, <tt>documentation_uri</tt>, <tt>tos_uri</tt>, <tt>policy_uri</tt>) MAY be present. Endpoint URLs MUST be HTTPS and MUST be on the <tt>issuer</tt>'s origin or one the SS controls; a PS fetches the metadata and calls the endpoints under the egress rules of <xref target="OpenID.SignatureKeys"></xref>.</t>
+</section>
+
+<section anchor="routing"><name>Configuration and Routing</name>
+<t>The person registers an SS at their PS by its <tt>issuer</tt>. How the PS takes that registration from the person is out of scope; it is a setting at the PS like any other.</t>
+<t>The PS consults exactly one SS for each agent: the agent's <strong>deciding SS</strong>. The person MAY name a default SS for all their agents and a different SS for particular agents. Every supervision request and every event concerning an agent goes to that agent's deciding SS and to no other <xref target="why-routing-only"></xref>. An agent with no deciding SS is supervised by the person, as <xref target="AAuth.Protocol"></xref> describes, and nothing in this document applies to it.</t>
+<t>When the person changes an agent's deciding SS, the PS replays the agent's active state to the new SS <xref target="replay"></xref> before it puts any new act to it.</t>
+<t>An organization MAY configure routing at a PS for the people it governs, so that their agents are decided by an SS the organization operates. That is a configuration at the PS and a policy at the SS, and is not otherwise treated here.</t>
+</section>
+
+<section anchor="common-request"><name>Authentication and Common Request Format</name>
+
+<section anchor="ps-authentication"><name>PS Authentication</name>
+<t>Every request from the PS to the SS is a signed POST or GET with an HTTP Sig (<xref target="AAuth.Protocol"></xref>, HTTP Message Signatures Profile). The PS signs as a server, under the <tt>jwks_uri</tt> Signature-Key scheme (<xref target="OpenID.SignatureKeys"></xref>), naming its <tt>issuer</tt> and its person server metadata document:</t>
+
+<sourcecode type="http"><![CDATA[Signature-Key: sig=jwks_uri;id="https://ps.example";
+    dwk="aauth-person.json";kid="key-1"
+]]></sourcecode>
+<t>The signature MUST cover <tt>content-digest</tt> and <tt>content-type</tt> on a request with a body, along with the base components. The SS verifies the signature and takes the PS's identity from it. The SS MUST accept requests only from a PS it has connected for the <tt>sub</tt> the request names <xref target="connect"></xref>, and answers others with <tt>unsupported_iss</tt> or <tt>unknown_sub</tt> <xref target="errors"></xref>.</t>
+<t>The SS never makes a request of the PS <xref target="why-ss-never-calls"></xref>. Everything the SS has to say is a response.</t>
+</section>
+
+<section anchor="envelope"><name>Envelope</name>
+<t>Every request body is a JSON object carrying the following members, in addition to those the endpoint defines:</t>
+
+<ul spacing="compact">
+<li><tt>sdi</tt> (REQUIRED on a supervision request): The supervision decision identifier, minted by the PS, unique within it <xref target="sdi"></xref>.</li>
+<li><tt>id</tt> (REQUIRED on an event and on a report): An identifier for the event, minted by the PS, unique within it. <tt>(iss, id)</tt> is the deduplication key, where <tt>iss</tt> is the PS's verified identity.</li>
+<li><tt>iat</tt> (REQUIRED): The time of the act at the PS, as seconds since the epoch. On a retried request it is unchanged; the signature's creation time is the time of delivery, not of the act.</li>
+<li><tt>sub</tt> (REQUIRED): The person, as the directed identifier the PS derives for this SS as audience, by the same rule it derives a <tt>sub</tt> for any resource (<xref target="AAuth.Protocol"></xref>, Directed Identifiers). <tt>(iss, sub)</tt> names one person at one PS, and it is the value the PS connected <xref target="connect"></xref>.</li>
+<li><tt>agent</tt> (REQUIRED): The agent's identifier, <tt>aauth:local@domain</tt>, from the <tt>iss</tt> and <tt>sub</tt> of the agent token the agent presented.</li>
+<li><tt>mission_s256</tt> (OPTIONAL): The mission the act belongs to, when it names one.</li>
+</ul>
+<t>Tokens the SS receives inside a request carry other directed identifiers for their own audiences. The SS keys its state on <tt>sub</tt> and treats identifiers inside forwarded tokens as opaque.</t>
+</section>
+
+<section anchor="sdi"><name>Supervision Decision Identifier</name>
+<t>The PS mints an <tt>sdi</tt> for each supervision request before it makes the request. The same <tt>sdi</tt> names the request in the PS's log, a retry of the request, the <tt>202</tt> and polls that follow it, the clarification round trips under it, the <tt>decision.resolved</tt> event that reports what the person decided after an <tt>ask</tt>, and the <tt>person_token.issued</tt> or <tt>auth_token.issued</tt> event for a token the decision allowed. A decision the SS never answered still has an <tt>sdi</tt> and a complete log entry.</t>
+</section>
+
+<section anchor="delivery"><name>Delivery</name>
+<t>The PS delivers requests for one <tt>(sub, SS)</tt> pair in the order the acts occurred. The PS retries an event or a report, under the same <tt>id</tt>, until it receives a terminal response. It retries a supervision request, under the same <tt>sdi</tt>, until it receives a terminal response or the SS becomes unavailable for that decision <xref target="unavailable"></xref>. The SS deduplicates on <tt>(iss, id)</tt> and answers a repeated event with <tt>201</tt> and nothing new recorded. A repeated supervision request is answered per <xref target="idempotence"></xref>.</t>
+<t>The PS SHOULD send <tt>Prefer: wait</tt> (<xref target="RFC7240"></xref>) on every supervision request, and a wait of 30 seconds is RECOMMENDED, so that an SS which decides within it never has to hold a pending record. An SS that cannot answer within the wait returns a deferred response <xref target="deferred-decisions"></xref>.</t>
+</section>
+</section>
+
+<section anchor="connect"><name>Connect</name>
+<t>Before a PS puts anything to an SS for a person, it connects the person. The connect call establishes, at the SS, that this PS speaks for this <tt>sub</tt>, and gives the SS the chance to have the person confirm it.</t>
+<t>The PS makes a signed POST to the <tt>connect_endpoint</tt>:</t>
+
+<sourcecode type="http"><![CDATA[POST /connect HTTP/1.1
+Host: ss.example
+Content-Type: application/json
+Prefer: wait=30
+Signature-Key: sig=jwks_uri;id="https://ps.example";
+    dwk="aauth-person.json";kid="key-1"
+
+{
+  "action": "connect",
+  "id": "c-8f3k2n9p",
+  "iat": 1790600000,
+  "sub": "8f14e45fceea167a5a36dedd4bea2543",
+  "tenant": "acme.example"
+}
+]]></sourcecode>
+
+<ul spacing="compact">
+<li><tt>action</tt> (REQUIRED): <tt>connect</tt> or <tt>disconnect</tt>.</li>
+<li><tt>tenant</tt> (OPTIONAL): The person's tenant, per the <tt>tenant</tt> claim of <xref target="AAuth.Protocol"></xref>, when the PS asserts one. An SS operated for an organization uses it to accept the PS for that organization's people without interaction.</li>
+</ul>
+<t>The SS answers in one of three ways:</t>
+
+<ul spacing="compact">
+<li><strong>Connected</strong> (<tt>200 OK</tt>): The SS already accepts this PS for this <tt>sub</tt>, whether from configuration, from a tenant it trusts this PS for, or from an earlier connect. The PS proceeds.</li>
+<li><strong>Interaction required</strong> (<tt>202 Accepted</tt>): The SS returns a deferred response with <tt>requirement=interaction</tt>, a <tt>url</tt>, and a <tt>code</tt>, exactly as any server does under <xref target="AAuth.Protocol"></xref>, Interaction Required. The PS directs the person to <tt>{url}?code={code}</tt>. The person confirms the PS at the SS, the code is consumed, and the PS polls <tt>Location</tt> with a signed GET until <tt>200 OK</tt>. The SS MAY complete the interaction over a channel it already has with the person, as the protocol allows the host of any interaction URL to do. This is the one place the SS interacts with the person, and it is setup, not supervision.</li>
+<li><strong>Refused</strong> (<tt>403 Forbidden</tt>, <tt>unsupported_iss</tt>): The SS does not accept this PS. The PS tells the person.</li>
+</ul>
+<t>Once connected, the SS records <tt>(iss, sub)</tt> and accepts requests naming that pair. A later <tt>connect</tt> for a connected pair answers <tt>200 OK</tt>.</t>
+<t>A <tt>disconnect</tt> tells the SS the person has removed it, or that the PS no longer routes any agent of this person to it. The SS answers <tt>200 OK</tt> and MAY discard what it holds for the pair. A request after disconnect is answered <tt>unknown_sub</tt>.</t>
+</section>
+
+<section anchor="decisions"><name>Supervision Decisions</name>
+<t>An SS answers a supervision request in one of four ways. Three are decisions: they are terminal, the PS acts on them, and they close the <tt>sdi</tt>. The fourth, clarification, is not: the SS asks the agent something before it decides, and the <tt>sdi</tt> stays open until one of the three follows.</t>
+<table>
+<thead>
+<tr>
+<th>Response</th>
+<th>Status</th>
+<th>Closes the <tt>sdi</tt></th>
+<th>The PS</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td><tt>allow</tt></td>
+<td><tt>200</tt></td>
+<td>yes</td>
+<td>proceeds with the act, narrowed as the decision says</td>
+</tr>
+
+<tr>
+<td><tt>deny</tt></td>
+<td><tt>200</tt></td>
+<td>yes</td>
+<td>refuses the act</td>
+</tr>
+
+<tr>
+<td><tt>ask</tt></td>
+<td><tt>200</tt></td>
+<td>yes</td>
+<td>puts the act to the person and reports what they decided</td>
+</tr>
+
+<tr>
+<td><tt>clarify</tt></td>
+<td><tt>202</tt> with <tt>requirement=clarification</tt></td>
+<td>no</td>
+<td>relays the question to the agent and the answer back <xref target="ss-clarification"></xref></td>
+</tr>
+</tbody>
+</table><t>A decision is a <tt>200 OK</tt> whose body is a JSON object with a <tt>decision</tt> member of:</t>
+
+<ul spacing="compact">
+<li><tt>allow</tt>: The PS proceeds with the act. The decision MAY narrow it, with members the endpoint defines: a <tt>scope</tt> narrower than requested, an <tt>exp</tt> earlier than the PS would otherwise issue, or for a mission proposal the refined mission <xref target="ss-mission-proposal"></xref>.</li>
+<li><tt>deny</tt>: The PS refuses the act. Except at the permission endpoint, it answers the agent <tt>403</tt> with <tt>denied</tt> (<xref target="AAuth.Protocol"></xref>, Token Endpoint Error Codes and Mission Endpoint Errors). The decision MAY carry a <tt>reason</tt>, a Markdown string. The PS passes it to the agent unchanged as the <tt>detail</tt> of the <tt>denied</tt> error body, which is also Markdown (<xref target="AAuth.Protocol"></xref>, Error Response Format), or as the <tt>reason</tt> of a <tt>permission: denied</tt> response <xref target="ss-permission"></xref>.</li>
+<li><tt>ask</tt>: The SS does not decide, and the PS puts the act to the person. The decision SHOULD carry a <tt>summary</tt>, a Markdown string the PS presents alongside the request; MAY carry a <tt>recommendation</tt> of <tt>allow</tt> or <tt>deny</tt>; for a mission proposal MAY carry a <tt>proposed</tt> refinement the PS presents for the person to confirm or edit <xref target="ss-mission-proposal"></xref>; and MAY carry <tt>apply_options</tt>, the reaches the SS offers the person for their answer <xref target="apply"></xref>. The PS reports what the person decided in a <tt>decision.resolved</tt> event <xref target="event-decision-resolved"></xref>.</li>
+</ul>
+
+<sourcecode type="http"><![CDATA[HTTP/1.1 200 OK
+Content-Type: application/json
+
+{
+  "sdi": "d-4d2a91",
+  "decision": "ask",
+  "summary": "The agent wants to book a $3,200 flight. The mission budget is $5,000 and $2,900 is spent.",
+  "recommendation": "deny"
+}
+]]></sourcecode>
+<t>The response MUST echo the request's <tt>sdi</tt>. The PS MUST verify it matches.</t>
+<t>The SS applies whatever reach the person has given earlier answers <xref target="apply"></xref>. The PS applies none: with an SS configured, every act goes to the SS, and the PS never answers from its own record <xref target="why-ps-never-decides"></xref>.</t>
+
+<section anchor="deferred-decisions"><name>Deferred Decisions</name>
+<t>An SS that cannot answer within the PS's wait returns a <tt>202 Accepted</tt> deferred response (<xref target="AAuth.Protocol"></xref>, Deferred Responses) with <tt>Location</tt> and <tt>Retry-After</tt>. The PS polls the pending URL with a signed GET, signing under the same identity that made the request, and sends no body. The SS MUST verify that identity and MUST answer <tt>unknown_pending</tt> <xref target="errors"></xref> to a poll from any other. The terminal response is the decision, and is signed when the SS signs <xref target="signed-decisions"></xref>.</t>
+<t>The PS polls until it has a decision or until the agent's own pending request at the PS expires. When the agent's request expires while the PS is still polling, the act ends unanswered, and the PS reports <tt>decision.resolved</tt> with <tt>answer</tt> <tt>abandoned</tt> and <tt>supervisor</tt> <tt>unavailable</tt> <xref target="event-decision-resolved"></xref>. A decision the SS returns afterwards is discarded.</t>
+</section>
+
+<section anchor="ss-clarification"><name>Clarification</name>
+<t>An SS that needs the agent to answer a question before it decides returns <tt>202 Accepted</tt> with <tt>requirement=clarification</tt> and a <tt>clarification</tt> body, exactly as <xref target="AAuth.Protocol"></xref>, Clarification Required defines it, and with <tt>&quot;decision&quot;: &quot;clarify&quot;</tt> in the body beside <tt>&quot;status&quot;: &quot;pending&quot;</tt>, so the four responses read alike:</t>
+
+<sourcecode type="http"><![CDATA[HTTP/1.1 202 Accepted
+Location: /pending/q7x2
+Retry-After: 0
+Cache-Control: no-store
+AAuth-Requirement: requirement=clarification
+Content-Type: application/json
+
+{
+  "sdi": "d-4d2a92",
+  "status": "pending",
+  "decision": "clarify",
+  "clarification": "Is the fare refundable?",
+  "timeout": 120
+}
+]]></sourcecode>
+<t>The PS relays the question to the agent on its own pending URL, and relays the agent's answer back by a signed POST to the SS's pending URL with an <tt>action</tt> of <tt>clarification_response</tt> or <tt>updated_request</tt>, or a signed DELETE when the agent cancels, per Agent Response to Clarification in that document. The SS then answers with a decision, or with a further clarification within the round limit the PS enforces.</t>
+<t>Clarification is the SS speaking to the agent through the PS. It is never the SS speaking to the person; that is <tt>ask</tt>.</t>
+</section>
+
+<section anchor="idempotence"><name>Idempotence</name>
+<t>A repeated supervision request under an <tt>sdi</tt> the SS has already answered MUST be answered with the same decision, and where the SS signs, signed for the repeated request <xref target="signed-decisions"></xref>. A request under an <tt>sdi</tt> the SS has answered that differs from the request it answered MUST be rejected with <tt>invalid_request</tt>. A repeated request under an <tt>sdi</tt> the SS is still deciding is answered <tt>202</tt> with the same <tt>Location</tt>. The SS keeps each decision it has given, and where it signs, the signed response as the record of the request it first answered, at least until the <tt>exp</tt> of any token the decision could have allowed, and MAY keep them longer.</t>
+</section>
+
+<section anchor="signed-decisions"><name>Signed Decisions</name>
+<t>An SS that publishes a <tt>jwks_uri</tt> signs the terminal response to every supervision request with an HTTP Message Signature (<xref target="RFC9421"></xref>, Section 2.4 and Section 3), and identifies the signing key with a <tt>Signature-Key</tt> header on the response under the <tt>jwks_uri</tt> scheme, naming its <tt>issuer</tt> and this document's metadata file:</t>
+
+<sourcecode type="http"><![CDATA[HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Digest: sha-256=:X48E9qOokqqrvdts8nOJRJN3OWDUoyWxBf7kbu9DBPE=:
+Signature-Key: sig=jwks_uri;id="https://ss.example";
+    dwk="aauth-supervisor.json";kid="ss-key-1"
+Signature-Input: sig=("@status" "content-type" "content-digest"
+    "signature-key" "content-digest";req "@authority";req "@path";req);
+    created=1790600030;keyid="ss-key-1"
+Signature: sig=:...:
+
+{
+  "sdi": "d-4d2a91",
+  "decision": "allow",
+  "scope": "calendar.read"
+}
+]]></sourcecode>
+<t>The PS asks for the signature with <tt>Accept-Signature</tt> (<xref target="RFC9421"></xref>, Section 5.1) on the request, naming the components it wants covered. The signature MUST cover <tt>@status</tt>, <tt>content-type</tt>, <tt>content-digest</tt>, and <tt>signature-key</tt>, and SHOULD cover the request's <tt>content-digest</tt>, <tt>@authority</tt>, and <tt>@path</tt> as <tt>;req</tt> components, which bind a synchronous decision to the request it answers. A decision returned at a pending URL is a response to the PS's GET, and its <tt>;req</tt> components bind it to that poll; the binding to the supervision request is the <tt>sdi</tt> in the body.</t>
+<t>The PS MUST verify the signature against the key set the SS's metadata names, and MUST verify that the <tt>id</tt> in the response's <tt>Signature-Key</tt> is the <tt>issuer</tt> of the SS it called. A signed response that fails either check is treated as <tt>server_error</tt>. An unsigned terminal response from an SS that publishes a <tt>jwks_uri</tt> is likewise treated as <tt>server_error</tt>.</t>
+<t>The PS records the exchange, the request as it signed it and the response as it received it, as the log entry for the decision. The response identifies its signer in itself, so the entry can be verified later without knowing which SS was configured at the time.</t>
+<blockquote><t><strong>Editor's Note:</strong> <xref target="OpenID.SignatureKeys"></xref> defines <tt>Signature-Key</tt> as a request header. Its use on a signed response, identifying the responder, is proposed in that document's issue tracker (issue 43) and this section depends on it.</t>
+</blockquote></section>
+</section>
+
+<section anchor="mission-endpoint"><name>Mission Endpoint</name>
+<t>The mission endpoint carries the mission itself changing. Its URL shape and <tt>action</tt> discriminator mirror the PS's own mission endpoint (<xref target="AAuth.Protocol"></xref>, Mission), so the PS forwards what the agent sent it with the envelope added.</t>
+<table>
+<thead>
+<tr>
+<th>Request</th>
+<th>Kind</th>
+<th>Answer</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td><tt>POST {mission_endpoint}</tt></td>
+<td>Supervision request: a proposal</td>
+<td>A decision <xref target="ss-mission-proposal"></xref></td>
+</tr>
+
+<tr>
+<td><tt>POST {mission_endpoint}/{mission_s256}</tt> with <tt>action: approved</tt></td>
+<td>Report</td>
+<td><tt>201</tt></td>
+</tr>
+
+<tr>
+<td><tt>POST {mission_endpoint}/{mission_s256}</tt> with <tt>action: update</tt></td>
+<td>Supervision request</td>
+<td>A decision</td>
+</tr>
+
+<tr>
+<td><tt>POST {mission_endpoint}/{mission_s256}</tt> with <tt>action: completion</tt></td>
+<td>Supervision request</td>
+<td>A decision</td>
+</tr>
+
+<tr>
+<td><tt>POST {mission_endpoint}/{mission_s256}</tt> with <tt>action: terminated</tt></td>
+<td>Report</td>
+<td><tt>201</tt></td>
+</tr>
+</tbody>
+</table><t><tt>action</tt> is REQUIRED on a request to a mission's URL, and an SS MUST reject a missing or unrecognized <tt>action</tt> with <tt>invalid_request</tt>.</t>
+
+<section anchor="ss-mission-proposal"><name>Proposal</name>
+<t>The PS forwards the agent's proposal:</t>
+
+<sourcecode type="http"><![CDATA[POST /mission HTTP/1.1
+Host: ss.example
+Content-Type: application/json
+Prefer: wait=30
+Accept-Signature: sig=("@status" "content-type" "content-digest"
+    "content-digest";req "@authority";req "@path";req)
+Signature-Key: sig=jwks_uri;id="https://ps.example";
+    dwk="aauth-person.json";kid="key-1"
+
+{
+  "sdi": "d-7a1c02",
+  "iat": 1790600000,
+  "sub": "8f14e45fceea167a5a36dedd4bea2543",
+  "agent": "aauth:assistant@agent.example",
+  "agent_token": "eyJhbGc...",
+  "description": "# Plan Japan Vacation\n\nPlan and book a trip to Japan next month for 2 adults. Budget around $5k. Propose an itinerary before booking.",
+  "tools": [
+    { "name": "WebSearch", "description": "Search the web" },
+    { "name": "BookFlight", "description": "Book flights" }
+  ],
+  "resources": [
+    "https://flights.example",
+    "https://hotels.example"
+  ]
+}
+]]></sourcecode>
+
+<ul spacing="compact">
+<li><tt>agent_token</tt> (REQUIRED): The agent token the agent presented. It carries whatever posture claims the agent provider put in it, and the SS is the party that evaluates them.</li>
+<li><tt>description</tt>, <tt>tools</tt>, <tt>resources</tt>: As the agent sent them.</li>
+</ul>
+<t>An <tt>allow</tt> carries the approved mission, in the members the PS writes into the mission blob:</t>
+
+<sourcecode type="json"><![CDATA[{
+  "sdi": "d-7a1c02",
+  "decision": "allow",
+  "description": "# Plan Japan Vacation\n\nPlan and book a trip to Japan next month for 2 adults. Budget $5,000. Propose an itinerary before booking. Do not book non-refundable fares.",
+  "approved_tools": [
+    { "name": "WebSearch", "description": "Search the web" }
+  ],
+  "approved_resources": [
+    "https://flights.example",
+    "https://hotels.example"
+  ],
+  "expires_at": "2026-11-01T00:00:00Z"
+}
+]]></sourcecode>
+
+<ul spacing="compact">
+<li><tt>description</tt> (REQUIRED): The approved description. It MAY differ from the proposal.</li>
+<li><tt>approved_tools</tt> (OPTIONAL): A subset of, or a refinement of, the proposed tools. Absent means none are pre-approved.</li>
+<li><tt>approved_resources</tt> (OPTIONAL): The resources the PS is to issue person tokens for at approval.</li>
+<li><tt>expires_at</tt> (OPTIONAL): When the mission expires.</li>
+</ul>
+<t>The PS assembles the mission blob from these, computes <tt>s256</tt>, issues the person tokens, records the mission, and returns the approval to the agent, all as the AAuth Protocol defines. The SS refines; the PS builds.</t>
+<t>An <tt>ask</tt> MAY carry the same members under <tt>proposed</tt>. The PS presents them to the person as the supervisor's proposed refinement, the person confirms or edits them, and the PS builds the blob from what the person approved.</t>
+<t>A <tt>deny</tt> ends the proposal. The PS answers the agent <tt>403</tt> with <tt>denied</tt>, carrying the <tt>reason</tt>, if any, as <tt>detail</tt>.</t>
+</section>
+
+<section anchor="approved"><name>Approved</name>
+<t>Once the PS has built and recorded the mission, it reports it:</t>
+
+<sourcecode type="json"><![CDATA[{
+  "action": "approved",
+  "id": "e-9b2f",
+  "sdi": "d-7a1c02",
+  "iat": 1790600045,
+  "sub": "8f14e45fceea167a5a36dedd4bea2543",
+  "agent": "aauth:assistant@agent.example",
+  "s256": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+  "mission": "eyJhZ2VudCI6ImFhdXRoOmFzc2lzdGFudEBhZ2VudC5leGFtcGxlIiwiYXBwcm92..."
+}
+]]></sourcecode>
+
+<ul spacing="compact">
+<li><tt>sdi</tt>: The proposal decision this approval followed from.</li>
+<li><tt>s256</tt> and <tt>mission</tt>: The mission identifier and the blob bytes, as returned to the agent. The SS SHOULD verify that <tt>s256</tt> is the digest of <tt>mission</tt>.</li>
+</ul>
+<t>The SS answers <tt>201 Created</tt>. From here the SS has the exact bytes every later <tt>mission_s256</tt> refers to.</t>
+</section>
+
+<section anchor="update"><name>Update</name>
+<t>The PS forwards the agent's update to <tt>{mission_endpoint}/{mission_s256}</tt> with <tt>action: update</tt> and the agent's <tt>description</tt>. The SS answers with a decision. On <tt>allow</tt>, the PS accepts the update, appends it to the mission log, and returns its <tt>s256</tt> to the agent. On <tt>ask</tt>, the person reviews it at the PS. On <tt>deny</tt>, the PS answers the agent <tt>403</tt> with <tt>denied</tt>, and the mission stays active. The decision MAY narrow nothing: an update is accepted or not.</t>
+</section>
+
+<section anchor="completion"><name>Completion</name>
+<t>The PS forwards the agent's completion proposal with <tt>action: completion</tt> and the agent's <tt>summary</tt>. On <tt>allow</tt>, the PS terminates the mission with reason <tt>completed</tt> and returns <tt>200 OK</tt> to the agent, and then reports the termination <xref target="ss-mission-terminated"></xref>. On <tt>ask</tt>, the person reviews the summary at the PS, and may question the agent through clarification chat there before accepting; the PS reports the outcome in <tt>decision.resolved</tt>. On <tt>deny</tt>, the mission stays active and the PS answers the agent <tt>403</tt> with <tt>denied</tt>.</t>
+</section>
+
+<section anchor="ss-mission-terminated"><name>Terminated</name>
+<t>When a mission ends for any reason, the PS reports it with <tt>action: terminated</tt> and a <tt>reason</tt> from the termination reasons of <xref target="AAuth.Protocol"></xref>, Mission Management. The SS answers <tt>201 Created</tt> and MAY discard what it holds for the mission.</t>
+</section>
+</section>
+
+<section anchor="decision-endpoint"><name>Decision Endpoint</name>
+<t>The decision endpoint carries an act under the person's authority, with or without a mission. Every request is a supervision request with an <tt>act</tt> member naming which. The PS forwards the tokens and body the agent presented, and for an R3 request the R3 document it fetched (<tt>r3_document</tt>), so the SS sees what the PS saw.</t>
+
+<section anchor="person-token"><name>Person Token</name>
+
+<sourcecode type="json"><![CDATA[{
+  "sdi": "d-4d2a91",
+  "act": "person_token",
+  "iat": 1790600100,
+  "sub": "8f14e45fceea167a5a36dedd4bea2543",
+  "agent": "aauth:assistant@agent.example",
+  "mission_s256": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+  "agent_token": "eyJhbGc...",
+  "resource": "https://calendar.example",
+  "upstream_token": "eyJhbGc..."
+}
+]]></sourcecode>
+
+<ul spacing="compact">
+<li><tt>resource</tt> (REQUIRED): The resource the person token is for.</li>
+<li><tt>agent_token</tt> (REQUIRED): The agent token presented.</li>
+<li><tt>upstream_token</tt> (OPTIONAL): Present when the request is part of a call chain, as the agent sent it.</li>
+<li><tt>subagent_token</tt> (OPTIONAL): Present when a parent agent requests for a sub-agent, as the agent sent it.</li>
+</ul>
+<t>An <tt>allow</tt> MAY carry <tt>exp</tt>, a time no later than which the issued token's <tt>exp</tt> MUST be. On <tt>deny</tt>, the PS answers the agent's person token request with <tt>denied</tt>.</t>
+</section>
+
+<section anchor="ss-auth-token"><name>Auth Token</name>
+
+<sourcecode type="json"><![CDATA[{
+  "sdi": "d-4d2a92",
+  "act": "auth_token",
+  "iat": 1790600200,
+  "sub": "8f14e45fceea167a5a36dedd4bea2543",
+  "agent": "aauth:assistant@agent.example",
+  "mission_s256": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+  "agent_token": "eyJhbGc...",
+  "resource_token": "eyJhbGc...",
+  "presented_token": "eyJhbGc...",
+  "justification": "I need to read your calendar to find a week with no meetings."
+}
+]]></sourcecode>
+
+<ul spacing="compact">
+<li><tt>resource_token</tt>, <tt>presented_token</tt> (REQUIRED): As the agent sent them. The resource token carries the resource, the scope it requires, and any budget or other requirement the resource attached.</li>
+<li><tt>r3_document</tt> (REQUIRED when the resource token carries <tt>r3_uri</tt>): The R3 document the PS fetched at <tt>r3_uri</tt> and verified against <tt>r3_s256</tt> (<xref target="AAuth.R3"></xref>, R3 Processing), base64url-encoded without padding: the R3 document for the request, or on a per-call challenge the per-call proposal. The SS cannot fetch it (<xref target="AAuth.R3"></xref>, R3 Document Access Restriction).</li>
+<li><tt>upstream_token</tt>, <tt>subagent_token</tt> (OPTIONAL): As above.</li>
+<li><tt>justification</tt> (OPTIONAL): The agent's justification, as it sent it.</li>
+</ul>
+<t>An <tt>allow</tt> MAY carry <tt>scope</tt>, a scope narrower than the resource token requested, and <tt>exp</tt>. The PS applies them to the auth token it issues, or passes them to the AS it federates with where the AS accepts them; how a PS narrows a federated request is the AS's business and is not treated here. A PS that cannot convey a narrowed <tt>scope</tt> or <tt>exp</tt> to the AS treats the <tt>allow</tt> as an <tt>ask</tt> and puts the act to the person.</t>
+<t>On <tt>deny</tt>, the PS answers the agent's auth token request with <tt>denied</tt>.</t>
+</section>
+
+<section anchor="ss-permission"><name>Permission</name>
+
+<sourcecode type="json"><![CDATA[{
+  "sdi": "d-4d2a93",
+  "act": "permission",
+  "iat": 1790600300,
+  "sub": "8f14e45fceea167a5a36dedd4bea2543",
+  "agent": "aauth:assistant@agent.example",
+  "mission_s256": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+  "action": "SendEmail",
+  "description": "Send the proposed itinerary to the user",
+  "parameters": {
+    "to": "user@example.com",
+    "subject": "Japan trip itinerary"
+  }
+}
+]]></sourcecode>
+
+<ul spacing="compact">
+<li><tt>action</tt>, <tt>description</tt>, <tt>parameters</tt>: As the agent sent them to the PS's permission endpoint.</li>
+</ul>
+<t>An <tt>allow</tt> becomes <tt>permission: granted</tt> to the agent; a <tt>deny</tt> becomes <tt>permission: denied</tt> with the <tt>reason</tt>.</t>
+</section>
+</section>
+
+<section anchor="event-endpoint"><name>Event Endpoint</name>
+<t>The event endpoint carries what happened. Every request is a report with an <tt>event</tt> member, and the SS answers <tt>201 Created</tt> with no body. The SS does not decide an event; it records it, and MAY use it in later decisions.</t>
+<table>
+<thead>
+<tr>
+<th><tt>event</tt></th>
+<th>Members</th>
+<th>Meaning</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td><tt>person_token.issued</tt></td>
+<td><tt>sdi</tt>, <tt>jti</tt>, <tt>aud</tt>, <tt>exp</tt></td>
+<td>The PS issued a person token under the decision <tt>sdi</tt></td>
+</tr>
+
+<tr>
+<td><tt>auth_token.issued</tt></td>
+<td><tt>sdi</tt>, <tt>jti</tt>, <tt>aud</tt>, <tt>scope</tt>, <tt>exp</tt>, <tt>issuer</tt></td>
+<td>The PS issued an auth token, or an AS did on the PS's federation, under <tt>sdi</tt>; <tt>issuer</tt> is the PS or the AS</td>
+</tr>
+
+<tr>
+<td><tt>decision.resolved</tt></td>
+<td><xref target="event-decision-resolved"></xref></td>
+<td>What the person decided after an <tt>ask</tt> or when the SS was unavailable, or that an act ended unanswered while the PS polled the SS</td>
+</tr>
+
+<tr>
+<td><tt>audit.recorded</tt></td>
+<td><tt>action</tt>, <tt>description</tt>, <tt>parameters</tt>, <tt>result</tt></td>
+<td>The agent logged an action at the PS's audit endpoint, as it sent it</td>
+</tr>
+
+<tr>
+<td><tt>interaction.requested</tt></td>
+<td><tt>type</tt>, <tt>url</tt></td>
+<td>The agent asked the PS to carry an interaction request to the person, and the PS did. Not a decision <xref target="why-interaction-is-an-event"></xref></td>
+</tr>
+
+<tr>
+<td><tt>agent.bound</tt></td>
+<td><tt>agent_iss</tt>, <tt>agent_sub</tt></td>
+<td>The PS bound the agent to the person on first approval</td>
+</tr>
+
+<tr>
+<td><tt>revocation.received</tt></td>
+<td><tt>token_type</tt>, <tt>iss</tt>, <tt>jti</tt>, <tt>exp</tt></td>
+<td>The PS received a revocation: an agent token from the agent provider, or a resource token from a resource. The SS is told; it has no part in the cascade</td>
+</tr>
+</tbody>
+</table><t>Every event carries the envelope <xref target="envelope"></xref>. <tt>interaction.requested</tt> is sent for every interaction request the PS carried to the person, of any <tt>type</tt>; <tt>url</tt> is present for <tt>interaction</tt> and <tt>payment</tt>. The <tt>code</tt> of a relayed interaction is not forwarded. <tt>token_type</tt> is <tt>agent_token</tt> for a revocation from an agent provider and <tt>resource_token</tt> for a revocation from a resource.</t>
+
+<section anchor="event-decision-resolved"><name>Decision Resolved</name>
+<t>After an <tt>ask</tt>, and after any decision the PS put to the person because the SS was unavailable <xref target="unavailable"></xref>, the PS reports what the person decided. It also reports an act that ended unanswered while it polled the SS <xref target="deferred-decisions"></xref>.</t>
+
+<sourcecode type="json"><![CDATA[{
+  "event": "decision.resolved",
+  "id": "e-c3d4",
+  "sdi": "d-4d2a91",
+  "iat": 1790600130,
+  "sub": "8f14e45fceea167a5a36dedd4bea2543",
+  "agent": "aauth:assistant@agent.example",
+  "mission_s256": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+  "answer": "allow",
+  "apply": "mission",
+  "recommendation": "deny",
+  "transcript": [
+    { "from": "person", "text": "Is this fare refundable?" },
+    { "from": "agent", "text": "Yes, fully refundable until 48 hours before departure." }
+  ]
+}
+]]></sourcecode>
+
+<ul spacing="compact">
+<li><tt>answer</tt> (REQUIRED): <tt>allow</tt> or <tt>deny</tt>, or <tt>abandoned</tt> when the person did not answer before the request expired or the request expired while the PS polled the SS.</li>
+<li><tt>apply</tt> (OPTIONAL): The reach the person gave their answer <xref target="apply"></xref>. Absent means <tt>once</tt>.</li>
+<li><tt>recommendation</tt> (OPTIONAL): The recommendation the SS gave in its <tt>ask</tt>, echoed so the SS can compare its policy with the person's answer.</li>
+<li><tt>proposed</tt> (OPTIONAL): For a mission proposal, the refinement as the person approved it, after any edits.</li>
+<li><tt>transcript</tt> (OPTIONAL): The clarification chat between the person and the agent at the PS, if any, in order. Each entry has <tt>from</tt>, one of <tt>person</tt> or <tt>agent</tt>, and <tt>text</tt>, Markdown.</li>
+<li><tt>supervisor</tt> (OPTIONAL): <tt>unavailable</tt> when the PS put the act to the person because it could not reach the SS, or when the request expired while the PS polled the SS. There is no <tt>recommendation</tt> in that case.</li>
+<li><tt>reason</tt> (OPTIONAL): A reason the person gave, Markdown. A PS MAY offer the person a reason field and MUST NOT require one.</li>
+</ul>
+</section>
+
+<section anchor="apply"><name>Reach of an Answer</name>
+<t>When the PS puts an act to the person after an <tt>ask</tt>, it MAY offer them a choice of how far their answer reaches. The person's choice comes back to the SS as <tt>apply</tt> in <tt>decision.resolved</tt>, and the SS remembers and applies it to later acts <xref target="why-ps-never-decides"></xref>. The PS applies nothing.</t>
+<t>The SS knows what its policy can match on and the PS does not, so the SS names the choices. An <tt>ask</tt> MAY carry <tt>apply_options</tt>, an array of objects each with a <tt>value</tt> the SS will recognize and a <tt>label</tt>, Markdown, the PS shows the person:</t>
+
+<sourcecode type="json"><![CDATA[{
+  "sdi": "d-4d2a91",
+  "decision": "ask",
+  "summary": "The agent wants to book a $3,200 refundable fare.",
+  "apply_options": [
+    { "value": "once", "label": "This booking only" },
+    { "value": "refundable-under-4k", "label": "Any refundable fare under $4,000 on this trip" },
+    { "value": "mission", "label": "Anything else this agent asks on this trip" }
+  ]
+}
+]]></sourcecode>
+<t>The PS presents the labels and returns the chosen <tt>value</tt> as <tt>apply</tt>. When an <tt>ask</tt> carries no <tt>apply_options</tt>, the PS MAY offer these three, whose meaning is fixed:</t>
+
+<ul spacing="compact">
+<li><tt>once</tt>: this act only.</li>
+<li><tt>mission</tt>: every act of this kind under this mission, until it terminates.</li>
+<li><tt>always</tt>: every act of this kind by this agent, under any mission or none, until the person changes it.</li>
+</ul>
+<t>What &quot;this kind&quot; means for <tt>mission</tt> and <tt>always</tt> is the SS's to determine, since the SS applies it. A PS that offers them SHOULD word them as above and no more precisely.</t>
+</section>
+</section>
+
+<section anchor="unavailable"><name>Unavailable Supervisor</name>
+<t>An SS is unavailable for a decision when the PS cannot reach it: the connection fails or times out, the response is malformed, the SS answers <tt>server_error</tt>, or the SS answers <tt>rate_limited</tt> with a <tt>Retry-After</tt> past the point the agent's request would expire. An SS that answers <tt>202</tt> is not unavailable. The PS polls it, and the act ends unanswered if the agent's request expires first <xref target="deferred-decisions"></xref>.</t>
+<t>When the SS is unavailable, the PS puts the act to the person, as it would with no SS configured. The <tt>sdi</tt> stands, the PS's log entry records that the SS was not consulted, and when the SS is reachable again the PS reports the outcome in <tt>decision.resolved</tt> with <tt>supervisor: unavailable</tt>. Events that could not be delivered are delivered then, in order.</t>
+<t>The PS does not decide in the SS's absence. It asks the person or it waits.</t>
+</section>
+
+<section anchor="replay"><name>Replay and Recovery</name>
+<t>An SS holds state: the missions it has seen, the tokens issued under them, its earlier decisions, the reach the person has given earlier answers <xref target="apply"></xref>, and what it learned from an R3 <tt>result</tt> <xref target="ss-auth-token"></xref>. The PS holds the first two authoritatively, and can send them to an SS without the SS asking, since the SS never calls the PS. The rest is the SS's own.</t>
+<t><strong>Routing change.</strong> When an agent's deciding SS changes, the PS sends the new SS, before any new act, what it holds authoritatively: <tt>agent.bound</tt> for the agent; for each active mission, <tt>action: approved</tt> with the blob and <tt>s256</tt>; and <tt>person_token.issued</tt> and <tt>auth_token.issued</tt> for each outstanding token. The <tt>id</tt> of each replayed event is the <tt>id</tt> it had, or one the PS mints if the PS never sent it.</t>
+<t><strong>Unknown mission.</strong> When the SS answers a request with <tt>unknown_mission</tt> <xref target="errors"></xref>, the PS replays that mission as above, then resends the request under the same <tt>sdi</tt> or <tt>id</tt>.</t>
+<t><strong>SS state.</strong> The SS's own state, such as its earlier decisions, the <tt>apply</tt> choices the person made, and what it learned from an R3 <tt>result</tt>, moves from the old SS to the new SS by a mechanism outside this document. An SS SHOULD offer a way to export its state and to import another SS's. When the old SS is unavailable, the new SS starts from what the PS sends.</t>
+<t>The PS's mission log is authoritative <xref target="why-ps-authoritative"></xref>. Replay is the PS giving the SS a copy of what it holds; it is not the SS's record becoming the PS's.</t>
+</section>
+
+<section anchor="errors"><name>Errors</name>
+<t>Error responses use the format of <xref target="AAuth.Protocol"></xref>, Error Response Format. A request whose signature does not verify is answered <tt>401</tt> with the <tt>Signature-Error</tt> header (<xref target="OpenID.SignatureKeys"></xref>).</t>
+<table>
+<thead>
+<tr>
+<th>Error</th>
+<th>Status</th>
+<th>Meaning</th>
+<th>PS action</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td><tt>invalid_request</tt></td>
+<td>400</td>
+<td>Malformed body, missing member, unrecognized <tt>action</tt>, <tt>act</tt>, or <tt>event</tt></td>
+<td>Logs it and treats the SS as unavailable for this act. It is a PS defect or a version mismatch, and retrying will not help</td>
+</tr>
+
+<tr>
+<td><tt>unsupported_iss</tt></td>
+<td>403</td>
+<td>The SS does not accept requests from this PS</td>
+<td>Treats the SS as unavailable and tells the person the SS has dropped the pairing</td>
+</tr>
+
+<tr>
+<td><tt>unknown_sub</tt></td>
+<td>404</td>
+<td>The SS accepts this PS but has no connection for this <tt>sub</tt></td>
+<td>Connects <xref target="connect"></xref>, then resends under the same <tt>sdi</tt> or <tt>id</tt></td>
+</tr>
+
+<tr>
+<td><tt>unknown_mission</tt></td>
+<td>404</td>
+<td>The SS has no record of <tt>mission_s256</tt></td>
+<td>Replays the mission, then resends <xref target="replay"></xref></td>
+</tr>
+
+<tr>
+<td><tt>unknown_pending</tt></td>
+<td>404</td>
+<td>A poll or clarification reply names a pending URL the SS does not hold, or the poller is not the requester</td>
+<td>Treats the SS as unavailable for this act</td>
+</tr>
+
+<tr>
+<td><tt>rate_limited</tt></td>
+<td>429</td>
+<td>The SS will not take more from this PS for now. <tt>Retry-After</tt> is REQUIRED</td>
+<td>Waits <tt>Retry-After</tt>; unavailable if that passes the agent's request expiry</td>
+</tr>
+
+<tr>
+<td><tt>server_error</tt></td>
+<td>500</td>
+<td>Internal failure</td>
+<td>Treats the SS as unavailable for this act</td>
+</tr>
+</tbody>
+</table><t>Polling a pending URL uses the polling error codes of the AAuth Protocol. A status or error not in this table is treated as <tt>server_error</tt>.</t>
+</section>
+
+<section anchor="security-considerations"><name>Security Considerations</name>
+
+<section anchor="the-supervisor-holds-the-person-s-authority"><name>The Supervisor Holds the Person's Authority</name>
+<t>An SS decides, on the person's behalf, what every agent routed to it may do. A compromised SS can allow anything the person could allow, and can deny everything. That is the same authority a compromised PS has over consent, held by a second party. A person choosing an SS is choosing who exercises their judgment, and a PS SHOULD make that plain when the person registers one.</t>
+<t>The SS cannot act; it can only answer. It issues no tokens, reaches no resource, and calls no one <xref target="why-ss-never-calls"></xref>. Everything it allows is issued by the PS, bounded by what the agent asked for, and revocable at the PS by the parties the AAuth Protocol names.</t>
+</section>
+
+<section anchor="forwarded-tokens"><name>Forwarded Tokens</name>
+<t>Supervision requests carry the agent token, the resource token, and the presented token as the agent sent them. Each is bound to the agent's key by its <tt>cnf</tt> and is of no use to a holder without that key. An SS learns from them; it cannot present them. Events name issued tokens by <tt>jti</tt> only.</t>
+</section>
+
+<section anchor="connect-1"><name>Connect</name>
+<t>The interaction at connect is the person confirming, at a server they chose, that a PS speaks for them there. An attacker who could complete that interaction for a <tt>sub</tt> the person did not initiate would have a PS they control accepted as the person's. The SS MUST show the connecting PS's <tt>issuer</tt> and <tt>name</tt> on the confirmation, and SHOULD show the <tt>code</tt>, so the person can recognize a connect they did not start. Interaction Code Misdirection in the AAuth Protocol applies.</t>
+</section>
+
+<section anchor="response-authenticity"><name>Response Authenticity</name>
+<t>Over TLS to an origin the PS resolved from the person's registration, an unsigned decision is authentic when it arrives. A signed decision is authentic afterwards, when the log entry is read by someone who was not on the connection. A PS that will ever have to show what its supervisor said SHOULD require an SS with a <tt>jwks_uri</tt>. The check that the response's <tt>id</tt> is the SS the PS called <xref target="signed-decisions"></xref> is what stops one SS's signed decision being presented as another's.</t>
+</section>
+
+<section anchor="egress"><name>Egress</name>
+<t>The person names the SS, and anyone can run one. A PS that posted to whatever endpoint an SS's metadata named could be induced to send signed requests to addresses it should not reach. The egress admission rules of <xref target="OpenID.SignatureKeys"></xref> apply before the PS fetches the SS's metadata or calls an endpoint in it.</t>
+</section>
+</section>
+
+<section anchor="privacy-considerations"><name>Privacy Considerations</name>
+
+<section anchor="what-the-supervisor-sees"><name>What the Supervisor Sees</name>
+<t>The SS sees everything the PS puts to it for the agents routed to it: mission text, justifications, the resources an agent reaches, the actions it takes, and what the person decides. For an R3 request it receives the R3 document or per-call proposal the PS fetched, including its <tt>parameters</tt>. That is the point; a supervisor that saw less could decide less. It is the person's own choice of a party to see it, made agent by agent <xref target="routing"></xref>, and the PS SHOULD say so when the person registers an SS.</t>
+</section>
+
+<section anchor="identifiers"><name>Identifiers</name>
+<t>The <tt>sub</tt> the PS sends is directed to the SS and appears nowhere else. Tokens forwarded in supervision requests carry directed identifiers for their own audiences, and the SS can trivially correlate them, since every request names the same <tt>sub</tt>. Nothing is gained by hiding that from the person's own supervisor, and nothing is lost by it: no other party receives the SS's <tt>sub</tt>.</t>
+</section>
+
+<section anchor="organizational-supervisors"><name>Organizational Supervisors</name>
+<t>Where an organization routes its people's agents to an SS it operates, the organization sees what the SS sees. The <tt>tenant</tt> at connect is how the SS knows it has that standing. What an organization may lawfully see of its members' agents is outside this document.</t>
+</section>
+</section>
+
+<section anchor="iana-considerations"><name>IANA Considerations</name>
+
+<section anchor="well-known-uri-registration"><name>Well-Known URI Registration</name>
+<t>This specification registers the following well-known URI per <xref target="RFC8615"></xref>:</t>
+<table>
+<thead>
+<tr>
+<th>URI Suffix</th>
+<th>Change Controller</th>
+<th>Reference</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td><tt>aauth-supervisor.json</tt></td>
+<td>OpenID Foundation AAuth Working Group - openid-specs-aauth@lists.openid.net</td>
+<td>This document, <xref target="ss-metadata"></xref></td>
+</tr>
+</tbody>
+</table></section>
+</section>
+
+</middle>
+
+<back>
+<references><name>References</name>
+<references><name>Normative References</name>
+<reference anchor="AAuth.Protocol" target="https://openid.github.io/aauth-protocol/main.html">
+  <front>
+    <title>AAuth Protocol 1.0</title>
+    <author fullname="Dick Hardt" initials="D." surname="Hardt" role="editor">
+      <organization>Hellō</organization>
+    </author>
+  </front>
+</reference>
+<reference anchor="OpenID.SignatureKeys" target="https://openid.github.io/signature-keys/main.html">
+  <front>
+    <title>OpenID Signature Keys 1.0</title>
+    <author fullname="Dick Hardt" initials="D." surname="Hardt" role="editor">
+      <organization>Hellō</organization>
+    </author>
+    <author fullname="Thibault Meunier" initials="T." surname="Meunier">
+      <organization>Cloudflare</organization>
+    </author>
+  </front>
+</reference>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.2119.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.7240.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.8174.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.8615.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.9421.xml"/>
+</references>
+<references><name>Informative References</name>
+<reference anchor="AAuth.R3" target="https://openid.github.io/aauth-r3/main.html">
+  <front>
+    <title>AAuth Rich Resource Requests (R3) 1.0</title>
+    <author fullname="Dick Hardt" initials="D." surname="Hardt" role="editor">
+      <organization>Hellō</organization>
+    </author>
+  </front>
+</reference>
+</references>
+</references>
+
+<section anchor="design-rationale"><name>Design Rationale</name>
+
+<section anchor="why-ps-never-decides"><name>Why the PS Never Decides</name>
+<t>A PS that applied some of the person's standing decisions itself and forwarded the rest would hold part of the person's policy, and the SS the other part. The person could then not change their supervisor without losing what the PS held, and neither party would have the full record of how a decision was reached. Routing every act to the SS keeps the policy in one place, and makes the PS what the protocol wants it to be: the party that verifies, issues, and records, with no judgment of its own. The reach of an answer <xref target="apply"></xref> is therefore delivered to the SS and applied there, and a person with no SS gets none. When the person changes supervisor, that policy moves from the old SS to the new one, not through the PS <xref target="replay"></xref>.</t>
+</section>
+
+<section anchor="why-three-endpoints"><name>Why Three Endpoints</name>
+<t>One endpoint with a discriminator would carry everything, and an implementer writes one dispatch either way. The three are cut by what comes back: a mission-shaped answer, a decision, or an acknowledgment. Events are high-volume and fire-and-forget; decisions are few and latency-bound. Separate URLs let those be deployed, scaled, and rate-limited separately, and let the mission endpoint mirror the PS's own, so its shape is already known.</t>
+</section>
+
+<section anchor="why-ps-authoritative"><name>Why the PS Is Authoritative</name>
+<t>A person may have no SS, one, or several, one per agent. Only the PS sees every act for the person, so only the PS can hold the whole record. The SS holds what it needs, and may drop a mission when it ends. Replay gives any SS the missions and tokens in the PS's record; the SS's own decisions and the reach of the person's answers move from SS to SS <xref target="replay"></xref>. An SS-held record would also require the PS to read from the SS, and the SS is a party the PS trusts to answer, not one it trusts to be reachable.</t>
+</section>
+
+<section anchor="why-ss-never-calls"><name>Why the SS Never Calls the PS</name>
+<t>An SS that could call the PS would need keys the PS trusts, an authorization model at the PS for what an SS may do, and a way for the person to bound it. Everything the SS needs to say fits in a response: a decision, a refinement, a question for the agent. What it cannot do in a response, such as act between events, belongs to mission control, under the authorization model that document defines. An SS with no inbound calls also has no attack surface toward the PS beyond what it answers.</t>
+</section>
+
+<section anchor="why-the-sdi-is-minted-by-the-ps"><name>Why the <tt>sdi</tt> Is Minted by the PS</name>
+<t>The PS's log entry for a decision begins before the SS has answered, and must be complete when the SS never does. An identifier the SS assigned would arrive, if at all, after the entry existed. Minting it at the PS makes one identifier cover the request, its retries, its polls, its clarifications, the person's answer, and the tokens issued, from the first moment.</t>
+</section>
+
+<section anchor="why-decisions-are-signed-responses-not-jwts"><name>Why Decisions Are Signed Responses, Not JWTs</name>
+<t>A JWT would be a second encoding of a body that is already JSON, and a new token type. An HTTP Message Signature over the response leaves the body as it is, binds the decision to the request through <tt>;req</tt> components, and, with <tt>Signature-Key</tt> on the response, makes the stored exchange say who signed it. The log entry is then the exchange itself, request and response, each carrying its signer's identity.</t>
+</section>
+
+<section anchor="why-interaction-is-an-event"><name>Why Interaction Relay Is an Event</name>
+<t>An interaction request is not authorization. For <tt>interaction</tt> and <tt>payment</tt>, a resource or an AS has already decided the person is needed. For <tt>question</tt>, the agent has decided to ask the person. A <tt>deny</tt> from the SS could stop the PS relaying, but the protocol then has the agent direct the person itself, so the deny would remove the person's better channel and stop nothing. The SS is told, so an agent that keeps sending the person to interaction pages is visible in its record.</t>
+</section>
+
+<section anchor="why-routing-only"><name>Why Routing, Not Fan-Out</name>
+<t>Delivering the same act to two SSes raises which one decides and what the other is for. One deciding SS per agent answers the first, and a passive second supervisor is a PS configuration feature that adds nothing on the wire: an SS that only receives events already gets the same calls and answers <tt>201</tt>. It can be added without changing this document.</t>
+</section>
+</section>
+
+<section anchor="acknowledgments"><name>Acknowledgments</name>
+<t>TBD.</t>
+</section>
+
+<section anchor="notices"><name>Notices</name>
+<t>Copyright (c) 2026 The OpenID Foundation.</t>
+<t>The OpenID Foundation (OIDF) grants to any Contributor, developer, implementer, or other interested party a non-exclusive, royalty free, worldwide copyright license to reproduce, prepare derivative works from, distribute, perform and display, this Implementers Draft, Final Specification, or Final Specification Incorporating Errata Corrections solely for the purposes of (i) developing specifications, and (ii) implementing Implementers Drafts, Final Specifications, and Final Specification Incorporating Errata Corrections based on such documents, provided that attribution be made to the OIDF as the source of the material, but that such attribution does not indicate an endorsement by the OIDF.</t>
+<t>The technology described in this specification was made available from contributions from various sources, including members of the OpenID Foundation and others. Although the OpenID Foundation has taken steps to help ensure that the technology is available for distribution, it takes no position regarding the validity or scope of any intellectual property or other rights that might be claimed to pertain to the implementation or use of the technology described in this specification or the extent to which any license under such rights might or might not be available; neither does it represent that it has made any independent effort to identify any such rights. The OpenID Foundation and the contributors to this specification make no (and hereby expressly disclaim any) warranties (express, implied, or otherwise), including implied warranties of merchantability, non-infringement, fitness for a particular purpose, or title, related to this specification, and the entire risk as to implementing this specification is assumed by the implementer. The OpenID Intellectual Property Rights policy (found at openid.net) requires contributors to offer a patent promise not to assert certain patent claims against other contributors and against implementers. OpenID invites any interested party to bring to its attention any copyrights, patents, patent applications, or other proprietary rights that may cover technology that may be required to practice this specification.</t>
+</section>
+
+<section anchor="document-history"><name>Document History</name>
+<t>[[ To be removed from the final specification ]]</t>
+
+<ul spacing="compact">
+<li><t>-00</t>
+
+<ul spacing="compact">
+<li>Contributed to the OpenID Foundation AAuth Working Group as AAuth Supervision 1.0, from the draft-hardt-aauth-supervision editor's copy, which was not submitted to the IETF.</li>
+<li>Citations of the other AAuth drafts and of HTTP Signature Keys point at the OpenID Foundation specifications.</li>
+<li>The BCP 14 key words paragraph is written out; it rendered as literal <tt>{::boilerplate bcp14-tagged}</tt> markup.</li>
+<li>Removed Implementation Status. Known implementations are listed at <eref target="https://github.com/openid/aauth/blob/main/resources.md#implementations">https://github.com/openid/aauth/blob/main/resources.md#implementations</eref>.</li>
+<li>The OpenID Foundation AAuth Working Group is the change controller for the IANA registrations.</li>
+</ul></li>
+</ul>
+</section>
+
+</back>
+
+</rfc>
