@@ -1,0 +1,1191 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- name="GENERATOR" content="github.com/mmarkdown/mmark Mmark Markdown Processor - mmark.miek.nl" -->
+<rfc version="3" ipr="none" docName="aauth-r3-1_0" submissionType="IETF" category="std" xml:lang="en" xmlns:xi="http://www.w3.org/2001/XInclude" indexInclude="true">
+
+<front>
+<title abbrev="AAuth-R3">AAuth Rich Resource Requests (R3) 1.0 – draft 00</title><seriesInfo value="aauth-r3-1_0" status="standard" name="Internet-Draft"></seriesInfo>
+<author role="editor" initials="D." surname="Hardt" fullname="Dick Hardt"><organization>Hellō</organization><address><postal><street></street>
+</postal><email>dick.hardt@gmail.com</email>
+</address></author><date year="2026" month="December" day="6"></date>
+<area>Internet</area>
+<workgroup>OpenID AAuth</workgroup>
+<keyword>agent</keyword>
+<keyword>authorization</keyword>
+<keyword>http</keyword>
+<keyword>resource</keyword>
+
+<abstract>
+<t>This document defines AAuth Rich Resource Requests (R3), an extension to the AAuth Protocol (<xref target="AAuth.Protocol"></xref>) that enables structured, vocabulary-based authorization for resource access. Resources publish R3 documents (content-addressed authorization definitions) and advertise vocabularies describing their operations. Agents request access using those vocabularies. Auth tokens carry granted operations in the same vocabulary format, enabling resources to enforce authorization directly from the token. Resources annotate individual operations in their vocabulary with the credential each requires, so an agent can plan before its first call. R3 provides human-displayable context for consent decisions and content-addressed audit provenance via the <tt>r3_s256</tt> hash in auth tokens.</t>
+</abstract>
+
+<note><name>Discussion Venues</name>
+<t>[[ To be removed from the final specification ]]</t>
+<t>Discussion of this specification takes place in the OpenID Foundation AAuth Working Group, on the openid-specs-aauth mailing list (<eref target="https://lists.openid.net/mailman/listinfo/openid-specs-aauth">https://lists.openid.net/mailman/listinfo/openid-specs-aauth</eref>).</t>
+<t>Source for this draft and an issue tracker can be found at <eref target="https://github.com/openid/aauth-r3">https://github.com/openid/aauth-r3</eref>.</t>
+</note>
+
+</front>
+
+<middle>
+
+<section anchor="introduction"><name>Introduction</name>
+<t><strong>Status: Exploratory Draft</strong></t>
+<t>The AAuth Protocol (<xref target="AAuth.Protocol"></xref>) defines resource tokens as the mechanism by which resources declare what authorization is needed to access them, and scope strings as the primary way to express what operations are available. Scopes are sufficient for simple, well-known access patterns but are limited in five respects:</t>
+
+<ol>
+<li><t><strong>Human comprehension.</strong> Scope strings like <tt>calendar:write</tt> are not self-describing to a person deciding whether to approve, or to the PS presenting that decision.</t>
+</li>
+<li><t><strong>Machine precision.</strong> Scopes do not express which specific operations a grant covers.</t>
+</li>
+<li><t><strong>Audit completeness.</strong> Scopes do not identify which specific version of an authorization definition was in effect at the time of approval.</t>
+</li>
+<li><t><strong>Call-specific consequence.</strong> Even a precisely named operation does not say what one invocation of it will do. The same <tt>drop_table</tt> call is a scratch table made a minute ago or the table the business runs on, and the difference is in the parameters and in the state of the resource, not in the operation.</t>
+</li>
+<li><t><strong>Agent planning.</strong> Neither scopes nor the resource's <tt>access_mode</tt> tell an agent what any one operation requires of it. <tt>access_mode</tt> is a single resource-wide value, so an agent holding a person token cannot tell which operations it can already call and which will be refused, and pays a <tt>401</tt> on each one to find out.</t>
+</li>
+</ol>
+<t>R3 addresses these by introducing:</t>
+
+<ul spacing="compact">
+<li><strong>Vocabularies</strong> that describe a resource's operations in terms the agent already understands (MCP tools, OpenAPI operations, gRPC methods, etc.)</li>
+<li><strong>R3 documents</strong>: structured, content-addressed authorization definitions published by the resource and fetched by the PS and by the auth token's issuer</li>
+<li><strong>Vocabulary-based grants</strong> in auth tokens, so resources can enforce authorization directly from claims they understand</li>
+<li><strong>Operation access annotations</strong> <xref target="operation-access-annotations"></xref>: a per-operation credential requirement published in the vocabulary the agent already reads, so it can size what it needs before its first call</li>
+<li><strong>Per-call proposals</strong> <xref target="per-call-proposals"></xref>: an R3 document generated for a single pending call, carrying that call's concrete parameters and what the resource says the call will do</li>
+</ul>
+<t>The last of these exists because the resource is the only party that can describe a particular call. An agent asking to drop a table knows the name it supplied. The resource knows whether that table holds ten records written five minutes ago or ten million written over two years, and whether anything is connected to it now. The operation is the same in both cases, and so is any scope covering it; what differs is what the person approving it needs to be told. A per-call proposal is where the resource says it, for that one call, before it runs.</t>
+</section>
+
+<section anchor="conventions-and-definitions"><name>Conventions and Definitions</name>
+<t>The key words &quot;MUST&quot;, &quot;MUST NOT&quot;, &quot;REQUIRED&quot;, &quot;SHALL&quot;, &quot;SHALL NOT&quot;, &quot;SHOULD&quot;, &quot;SHOULD NOT&quot;, &quot;RECOMMENDED&quot;, &quot;NOT RECOMMENDED&quot;, &quot;MAY&quot;, and &quot;OPTIONAL&quot; in this document are to be interpreted as described in BCP 14 <xref target="RFC2119"></xref> <xref target="RFC8174"></xref> when, and only when, they appear in all capitals, as shown here.</t>
+</section>
+
+<section anchor="terminology"><name>Terminology</name>
+
+<ul spacing="compact">
+<li><strong>Vocabulary</strong>: A defined scheme for expressing resource operations. Each vocabulary corresponds to an API description format (MCP, OpenAPI, gRPC, GraphQL, AsyncAPI, WSDL, OData). Resources advertise which vocabularies they support; agents use them to request access.</li>
+<li><strong>R3 Document</strong>: A JSON document published by a resource, describing the operations it provides and the consequences of granting access. Identified by the SHA-256 hash of its content. Fetched by the PS (for user consent using <tt>display</tt> fields) and by the auth token's issuer, the AS or in three-party access the PS (for policy evaluation using <tt>operations</tt>); not accessible to agents.</li>
+<li><strong>R3 URI (<tt>r3_uri</tt>)</strong>: A URI identifying an R3 document. Included in a resource token.</li>
+<li><strong>R3 Hash (<tt>r3_s256</tt>)</strong>: A SHA-256 hash of the R3 document, base64url-encoded without padding. Included alongside <tt>r3_uri</tt> in the resource token and the auth token.</li>
+<li><strong>Operation Access Annotation</strong>: A statement in a resource's vocabulary naming the credential one operation requires, and whether it consumes budget. Read by agents; advisory <xref target="operation-access-annotations"></xref>.</li>
+</ul>
+</section>
+
+<section anchor="vocabularies"><name>Vocabularies</name>
+<t>Resources advertise their supported vocabularies in well-known metadata. Each vocabulary maps to an API description format that agents already know how to discover and parse.</t>
+
+<section anchor="resource-metadata-extensions"><name>Resource Metadata Extensions</name>
+<t>R3 extends the <tt>/.well-known/aauth-resource.json</tt> document defined in AAuth Protocol (<xref target="AAuth.Protocol"></xref>):</t>
+
+<sourcecode type="json"><![CDATA[{
+  "issuer": "https://calendar.example.com",
+  "r3_vocabularies": {
+    "urn:openid:aauth:vocabulary:mcp": "https://calendar.example.com/mcp",
+    "urn:openid:aauth:vocabulary:openapi": "https://calendar.example.com/openapi.json"
+  }
+}
+]]></sourcecode>
+<t><strong><tt>r3_vocabularies</tt></strong> (OPTIONAL). A JSON object mapping vocabulary URIs to their discovery endpoints. Keys MUST be vocabulary URIs from the <tt>urn:openid:aauth:vocabulary:</tt> namespace for standard vocabularies defined in this document, or third-party URI namespaces for proprietary vocabularies. Values are vocabulary-specific discovery endpoints (the MCP server URL, the OpenAPI spec URL, the gRPC reflection endpoint, etc.). A resource MAY advertise multiple vocabularies simultaneously.</t>
+<t>R3 also defines an additional value for the <tt>access_mode</tt> field, registered in the AAuth Access Mode Value Registry (<xref target="AAuth.Protocol"></xref>): <strong><tt>per-call</tt></strong>, meaning the resource authorizes each invocation individually against that call's parameters <xref target="per-call-proposals"></xref>. A resource declares it here when every operation it exposes works that way, and on individual operations otherwise <xref target="operation-access-annotations"></xref>.</t>
+</section>
+
+<section anchor="operation-identifier-scope"><name>Operation Identifier Scope</name>
+<t>Operation identifiers are scoped to the discovery endpoint the resource advertises for that vocabulary in <tt>r3_vocabularies</tt>. A resource advertises exactly one discovery endpoint per vocabulary, and each underlying format requires operation identifiers to be unique within a single definition (OpenAPI <tt>operationId</tt> within a document, MCP tool names within a server, GraphQL field names within a root operation type of a schema, AsyncAPI keys of the root <tt>operations</tt> object within a document). WSDL 1.1 does not, and the WSDL vocabulary applies only to documents in which its identifiers are unique <xref target="wsdl-vocabulary"></xref>. OData requires entity set names to be unique within an entity container, and a bound action or function is unique by name, binding parameter type, and, for a function, non-binding parameter names, all of which an OData entry carries <xref target="odata-vocabulary"></xref>. Bare identifiers in <tt>r3_operations</tt> requests, R3 documents, and <tt>r3_granted</tt>/<tt>r3_per_call</tt> claims therefore resolve unambiguously against that one definition, and no additional qualifier appears in tokens.</t>
+<t>A resource that aggregates multiple backend services behind a single resource identifier MUST do one of the following: present them as one valid definition at the discovery endpoint (renaming colliding identifiers as needed to satisfy the format's uniqueness rules), or expose the services under separate resource identifiers (in which case the auth token's <tt>aud</tt> claim distinguishes them). Identical identifiers at <em>different</em> resources are already disambiguated by token binding: an auth token is bound to one resource via <tt>aud</tt>, and <tt>r3_uri</tt>/<tt>r3_s256</tt> pin the exact R3 document the grant was drawn from.</t>
+</section>
+
+<section anchor="standard-vocabularies"><name>Standard Vocabularies</name>
+<t>This document defines seven standard vocabularies. Third parties MAY define additional vocabularies using their own URI namespaces. Each vocabulary defines: the vocabulary URI, the structure of operation requests, how the resource maps operations to R3 documents, and the discovery endpoint. Each standard vocabulary takes its operation identifiers from the revision of its format named in its section.</t>
+<t>Standard vocabularies use the <tt>urn:openid:aauth:vocabulary:</tt> namespace.</t>
+
+<section anchor="mcp-vocabulary"><name>MCP Vocabulary (<tt>urn:openid:aauth:vocabulary:mcp</tt>)</name>
+<t>For resources that expose an MCP server, as defined by MCP revision 2025-06-18 (<xref target="MCP"></xref>). The discovery endpoint is the MCP server URL. Agents discover available tool names via MCP tool discovery.</t>
+<t>Each operation entry contains:</t>
+
+<ul spacing="compact">
+<li><strong><tt>tool</tt></strong> (REQUIRED). The MCP tool name as advertised by the MCP server's tool discovery.</li>
+</ul>
+
+<sourcecode type="json"><![CDATA[{
+  "vocabulary": "urn:openid:aauth:vocabulary:mcp",
+  "operations": [
+    { "tool": "create_calendar_event" },
+    { "tool": "modify_calendar_event" }
+  ]
+}
+]]></sourcecode>
+</section>
+
+<section anchor="openapi-vocabulary"><name>OpenAPI Vocabulary (<tt>urn:openid:aauth:vocabulary:openapi</tt>)</name>
+<t>For resources that expose an HTTP API described by OpenAPI 3.2.1 (<xref target="OpenAPI"></xref>). The discovery endpoint is the OpenAPI specification URL. Agents discover available operations by fetching and parsing the spec.</t>
+<t>Each operation entry contains:</t>
+
+<ul spacing="compact">
+<li><strong><tt>operationId</tt></strong> (REQUIRED). The <tt>operationId</tt> of the Operation Object.</li>
+</ul>
+<t>OpenAPI makes <tt>operationId</tt> optional. Every operation a resource exposes through R3 MUST have an <tt>operationId</tt>, which OpenAPI requires to be unique among all operations the document describes. An operation without one is not offered through R3. The rule covers operations under <tt>webhooks</tt> and <tt>callbacks</tt> as it covers those under <tt>paths</tt>, since OpenAPI's uniqueness rule spans all of them. A resource SHOULD NOT change an <tt>operationId</tt> it has advertised. A changed <tt>operationId</tt> names a different operation, which existing grants do not cover.</t>
+
+<sourcecode type="json"><![CDATA[{
+  "vocabulary": "urn:openid:aauth:vocabulary:openapi",
+  "operations": [
+    { "operationId": "createEvent" },
+    { "operationId": "updateEvent" }
+  ]
+}
+]]></sourcecode>
+</section>
+
+<section anchor="grpc-vocabulary"><name>gRPC Vocabulary (<tt>urn:openid:aauth:vocabulary:grpc</tt>)</name>
+<t>For resources that expose a gRPC server, using gRPC over HTTP2 as of gRPC release 1.84.0 (<xref target="gRPC"></xref>) with services defined in proto3 (<xref target="Protobuf"></xref>). The discovery endpoint is the gRPC server reflection endpoint (supporting <tt>grpc.reflection.v1.ServerReflection</tt>) or a hosted <tt>.proto</tt> file URL.</t>
+<t>Each operation entry contains:</t>
+
+<ul spacing="compact">
+<li><strong><tt>method</tt></strong> (REQUIRED). The fully qualified gRPC method name in the form <tt>package.ServiceName/MethodName</tt>.</li>
+</ul>
+
+<sourcecode type="json"><![CDATA[{
+  "vocabulary": "urn:openid:aauth:vocabulary:grpc",
+  "operations": [
+    { "method": "calendar.CalendarService/CreateEvent" },
+    { "method": "calendar.CalendarService/UpdateEvent" }
+  ]
+}
+]]></sourcecode>
+</section>
+
+<section anchor="graphql-vocabulary"><name>GraphQL Vocabulary (<tt>urn:openid:aauth:vocabulary:graphql</tt>)</name>
+<t>For resources that expose a GraphQL API, as defined by the September 2025 edition of the GraphQL specification (<xref target="GraphQL"></xref>). The discovery endpoint is the GraphQL endpoint. Agents discover the root operation types and their fields via GraphQL introspection (<tt>__schema</tt> query).</t>
+<t>Each operation entry identifies one root field:</t>
+
+<ul spacing="compact">
+<li><strong><tt>type</tt></strong> (REQUIRED). The root operation type: one of <tt>query</tt>, <tt>mutation</tt>, or <tt>subscription</tt>.</li>
+<li><strong><tt>field</tt></strong> (REQUIRED). The name of a field of that root operation type in the resource's schema.</li>
+</ul>
+<t>The resource validates each entry against its schema: <tt>field</tt> MUST be a field of the root operation type that <tt>type</tt> names.</t>
+<t>A GraphQL operation the agent executes is identified by its root operation type and every root field it selects, by field name and not by alias, including root fields selected through fragments. One operation can select several root fields. The operation name in the agent's executable document is not an identifier, since it is not part of the schema. An operation matches a claim <xref target="resource-enforcement"></xref> only when each root field it selects matches an entry with the same <tt>type</tt>. If any root field matches neither <tt>r3_granted</tt> nor <tt>r3_per_call</tt>, the resource rejects the operation. Otherwise, if any root field matches only <tt>r3_per_call</tt>, the resource handles the operation as a per-call request <xref target="per-call-proposals"></xref>.</t>
+
+<sourcecode type="json"><![CDATA[{
+  "vocabulary": "urn:openid:aauth:vocabulary:graphql",
+  "operations": [
+    { "type": "mutation", "field": "createEvent" },
+    { "type": "query", "field": "events" }
+  ]
+}
+]]></sourcecode>
+</section>
+
+<section anchor="asyncapi-vocabulary"><name>AsyncAPI Vocabulary (<tt>urn:openid:aauth:vocabulary:asyncapi</tt>)</name>
+<t>For resources that emit events described by AsyncAPI 3.0.0 (<xref target="AsyncAPI"></xref>). The discovery endpoint is the AsyncAPI specification URL.</t>
+<t>Each operation entry contains:</t>
+
+<ul spacing="compact">
+<li><strong><tt>operationId</tt></strong> (REQUIRED). The operation's key in the root <tt>operations</tt> object of the resource's AsyncAPI document, which AsyncAPI calls the <tt>operationId</tt>. The Operation Object itself has no <tt>operationId</tt> field.</li>
+<li><strong><tt>action</tt></strong> (OPTIONAL). <tt>send</tt> or <tt>receive</tt>. When present, it MUST equal the <tt>action</tt> of that operation in the resource's AsyncAPI document. AsyncAPI states <tt>action</tt> from the perspective of the application the document describes, which is the resource, so an event the resource emits is <tt>send</tt>.</li>
+</ul>
+<t>When a resource grants an agent an AsyncAPI subscription operation via R3, the actual subscription registration and event delivery use the AAuth Events protocol (<xref target="AAuth.Events"></xref>). The resource issues a subscription ticket URL in response to the authenticated request; the agent then completes subscription registration using a subscribe token per AAuth Events.</t>
+
+<sourcecode type="json"><![CDATA[{
+  "vocabulary": "urn:openid:aauth:vocabulary:asyncapi",
+  "operations": [
+    { "operationId": "publishCalendarUpdate", "action": "send" },
+    { "operationId": "receiveCalendarEvent", "action": "receive" }
+  ]
+}
+]]></sourcecode>
+</section>
+
+<section anchor="wsdl-vocabulary"><name>WSDL Vocabulary (<tt>urn:openid:aauth:vocabulary:wsdl</tt>)</name>
+<t>For resources that expose a SOAP web service described by WSDL 1.1 (<xref target="WSDL"></xref>). The discovery endpoint is the WSDL document URL. This vocabulary covers WSDL 1.1 only.</t>
+<t>Each operation entry contains:</t>
+
+<ul spacing="compact">
+<li><strong><tt>operation</tt></strong> (REQUIRED). The <tt>name</tt> of an <tt>operation</tt> in a WSDL <tt>portType</tt>.</li>
+<li><strong><tt>service</tt></strong> (OPTIONAL). The <tt>name</tt> of a WSDL <tt>service</tt>. When present, the entry identifies only operations of a <tt>portType</tt> whose <tt>binding</tt> a <tt>port</tt> of that service references.</li>
+</ul>
+<t>WSDL 1.1 does not require operation names to be unique. A <tt>portType</tt> may contain overloaded operations that share a name, and the ports of one service may be bound to port types that each define an operation of the same name. The vocabulary therefore applies only to a WSDL document in which the identifier of each operation the resource offers through R3, <tt>operation</tt> together with <tt>service</tt> where given, identifies exactly one operation. A resource cannot use this vocabulary for any other WSDL document, and MUST NOT advertise it with such a document as the discovery endpoint. The resource rejects an entry whose identifier matches more than one operation.</t>
+
+<sourcecode type="json"><![CDATA[{
+  "vocabulary": "urn:openid:aauth:vocabulary:wsdl",
+  "operations": [
+    { "operation": "CreateCalendarEvent", "service": "CalendarService" }
+  ]
+}
+]]></sourcecode>
+</section>
+
+<section anchor="odata-vocabulary"><name>OData Vocabulary (<tt>urn:openid:aauth:vocabulary:odata</tt>)</name>
+<t>For resources that expose an OData service whose model is described in CSDL as defined by OData Version 4.01 (<xref target="OData-CSDL"></xref>). The discovery endpoint is the OData service root URL. Agents discover entity sets, functions, and actions via the <tt>$metadata</tt> document.</t>
+<t>Each operation entry contains:</t>
+
+<ul spacing="compact">
+<li><strong><tt>operation</tt></strong> (REQUIRED). An entity set name, or the namespace-qualified name of a bound action or bound function.</li>
+<li><strong><tt>binding</tt></strong> (REQUIRED for a bound action or function). The type of the operation's binding parameter, as the <tt>Type</tt> attribute of that parameter gives it in <tt>$metadata</tt>, such as <tt>Calendar.Event</tt> or <tt>Collection(Calendar.Event)</tt>. An entry without <tt>binding</tt> names an entity set.</li>
+<li><strong><tt>parameters</tt></strong> (REQUIRED for a bound function). An array of the names of the function's non-binding parameters, in any order. An empty array names a function with none. MUST NOT be present for an entity set or a bound action.</li>
+<li><strong><tt>methods</tt></strong> (OPTIONAL). For an entity set, an array of the HTTP methods covered on requests to the entity set and its entities (e.g., <tt>[&quot;GET&quot;, &quot;POST&quot;]</tt>). When omitted, the entry covers every method the resource supports for that entity set. MUST NOT be present for a bound action or function.</li>
+</ul>
+<t>CSDL allows a bound action or function to be overloaded. Bound action overloads differ in binding parameter type, and bound function overloads in binding parameter type or in the set of non-binding parameter names. An entry's <tt>operation</tt> and <tt>binding</tt>, with <tt>parameters</tt> for a function, therefore select exactly one overload.</t>
+<t>An issuer narrowing the grant <xref target="auth-token-extensions"></xref> MAY narrow an entity set's <tt>methods</tt> to a subset of the methods the R3 document's entry covers.</t>
+
+<sourcecode type="json"><![CDATA[{
+  "vocabulary": "urn:openid:aauth:vocabulary:odata",
+  "operations": [
+    { "operation": "Events", "methods": ["GET", "POST", "PATCH"] },
+    { "operation": "Calendar.SendCancellation",
+      "binding": "Calendar.Event" },
+    { "operation": "Calendar.FreeSlots",
+      "binding": "Collection(Calendar.Event)",
+      "parameters": ["start", "end"] }
+  ]
+}
+]]></sourcecode>
+</section>
+</section>
+</section>
+
+<section anchor="operation-access-annotations"><name>Operation Access Annotations</name>
+<t>An agent cannot read R3 documents <xref target="r3-document-access-restriction"></xref>, so R3 by itself tells it nothing about what any one operation requires. What the agent can read is the vocabulary — the OpenAPI specification, the MCP server's tool list, the AsyncAPI specification, the OData <tt>$metadata</tt> document — because it has to parse that to make the call at all.</t>
+<t>An <strong>operation access annotation</strong> states, in that document and alongside the operation it describes, which credential the operation requires and whether it consumes budget. An agent reading the vocabulary before its first call can then tell which operations the credential it holds already covers, which cost an authorization round trip, and which will stop and wait for a person.</t>
+<t>Annotations carry a credential requirement, not a consequence. What an operation <em>does</em> — its implications, the data it touches, what cannot be undone — stays in the R3 document, which only the PS and the AS fetch. Publishing the credential an operation needs does not weaken agent opacity <xref target="r3-document-access-restriction"></xref>.</t>
+
+<section anchor="access-mode-annotation"><name>Access Mode Annotation</name>
+<t>The access mode annotation carries one of the <tt>access_mode</tt> values defined in AAuth Protocol (<xref target="AAuth.Protocol"></xref>, Resource Metadata) and extended by <xref target="resource-metadata-extensions"></xref>:</t>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>What the agent presents</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td><tt>agent-token</tt></td>
+<td>Its agent token — identity only</td>
+</tr>
+
+<tr>
+<td><tt>person-token</tt></td>
+<td>A person token from its PS</td>
+</tr>
+
+<tr>
+<td><tt>auth-token</tt></td>
+<td>An auth token obtained from its PS with a resource token</td>
+</tr>
+
+<tr>
+<td><tt>per-call</tt></td>
+<td>An auth token obtained for that one call, from a per-call proposal <xref target="per-call-proposals"></xref></td>
+</tr>
+</tbody>
+</table><t><tt>session-token</tt> MUST NOT appear in an annotation. R3 grants travel in auth tokens, and a session token is the resource's own credential and carries none (<xref target="AAuth.Protocol"></xref>, AAuth-Access Response Header), so R3 has nothing to annotate for such an operation.</t>
+<t>The first three values are ordered by increasing requirement, and a credential satisfying a later one satisfies an earlier one. An agent holding an auth token for a resource presents it on every request there (<xref target="AAuth.Protocol"></xref>, Auth Token Usage), and a resource issues the resource token that an auth token is obtained with only after verifying a person token or an earlier auth token (<xref target="AAuth.Protocol"></xref>, Resource Token), so every auth token follows from a person token the resource verified. An agent holding an auth token may therefore call that resource's <tt>person-token</tt> and <tt>agent-token</tt> operations without obtaining anything further. An <tt>agent-token</tt> operation is satisfied this way only where the resource does not decide on the agent identifier, which no person token or auth token carries (<xref target="AAuth.Protocol"></xref>, Why No Agent Identifier Reaches a Resource). Where it does, the resource answers <tt>requirement=agent-token</tt> (<xref target="AAuth.Protocol"></xref>, Agent Token Required), and the agent presents its agent token for that call.</t>
+<t><tt>per-call</tt> is not a fourth rung on that ladder. It says that no credential held in advance is sufficient: the resource challenges every invocation, builds a proposal from that call's parameters, and the grant that results is consumed by that one call. An agent planning unattended work uses <tt>per-call</tt> to identify the operations that will block on a person.</t>
+</section>
+
+<section anchor="budget-annotation"><name>Budget Annotation</name>
+<t>The budget annotation is a boolean. <tt>true</tt> means invoking this operation draws down a budget (<xref target="AAuth.Budgets"></xref>), and an agent intending to call it states a ceiling in its authorization endpoint request.</t>
+<t>The annotation names no unit and no amount. The resource sets <tt>unit</tt> and <tt>decimals</tt> when it mints the resource token, by which point it has seen the agent's <tt>r3_operations</tt> request and knows which of its operations are in play. Any amount the agent proposes is narrowed by the resource, the PS, and the AS in turn.</t>
+<t>A budget is carried in the <tt>budget</tt> claim of an auth token, so an annotated operation requires at least an auth token. Where the access mode annotation is absent, a budget annotation of <tt>true</tt> implies <tt>auth-token</tt> rather than the resource-wide <tt>access_mode</tt>. A resource MUST NOT combine a budget annotation of <tt>true</tt> with an access mode of <tt>agent-token</tt> or <tt>person-token</tt>; an agent encountering that combination MUST treat the operation as <tt>auth-token</tt>.</t>
+</section>
+
+<section anchor="applying-annotations"><name>Applying Annotations</name>
+<t><strong>Annotations are sparse.</strong> An operation with no access mode annotation takes the resource's <tt>access_mode</tt>. A resource whose operations all work the same way annotates nothing.</t>
+<t><strong>An annotation replaces the default rather than intersecting with it.</strong> A <tt>person-token</tt> annotation on a resource declaring <tt>access_mode: auth-token</tt> lowers the requirement for that operation. This is what lets a metered resource serve balance and history calls without an authorization round trip.</t>
+<t><strong>Annotations are advisory.</strong> As with <tt>access_mode</tt> itself (<xref target="AAuth.Protocol"></xref>, Resource Metadata), a resource MAY return any <tt>AAuth-Requirement</tt> at runtime regardless of what it published. An agent MUST be prepared for any operation to answer <tt>401</tt> or <tt>202</tt> with an <tt>AAuth-Requirement</tt>, including one annotated as needing no more than the agent already holds. Annotations let an agent plan; the runtime requirement is authoritative.</t>
+<t><strong>Annotations are not an enforcement surface.</strong> A resource enforces <tt>r3_granted</tt> and <tt>r3_per_call</tt> from the auth token <xref target="resource-enforcement"></xref>. An annotation is a published expectation about what an operation needs, and a resource MUST NOT rely on an agent having read one.</t>
+</section>
+
+<section anchor="vocabulary-encodings"><name>Vocabulary Encodings</name>
+<t>Each vocabulary encodes the two annotations using its own format's extension mechanism, on the definition of the operation:</t>
+<table>
+<thead>
+<tr>
+<th>Vocabulary</th>
+<th>Location</th>
+<th>Access mode</th>
+<th>Budget</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td>MCP</td>
+<td><tt>_meta</tt> of the Tool</td>
+<td><tt>aauth.dev/access-mode</tt></td>
+<td><tt>aauth.dev/budget</tt></td>
+</tr>
+
+<tr>
+<td>OpenAPI</td>
+<td>Operation Object</td>
+<td><tt>x-aauth-access-mode</tt></td>
+<td><tt>x-aauth-budget</tt></td>
+</tr>
+
+<tr>
+<td>AsyncAPI</td>
+<td>Operation Object</td>
+<td><tt>x-aauth-access-mode</tt></td>
+<td><tt>x-aauth-budget</tt></td>
+</tr>
+
+<tr>
+<td>OData</td>
+<td><tt>Annotation</tt> in <tt>$metadata</tt></td>
+<td><tt>AAuth.AccessMode</tt></td>
+<td><tt>AAuth.Budget</tt></td>
+</tr>
+</tbody>
+</table><t>OpenAPI, using a specification extension on the Operation Object:</t>
+
+<sourcecode type="json"><![CDATA["/datasets/{id}/purchase": {
+  "post": {
+    "operationId": "purchaseDataset",
+    "x-aauth-access-mode": "per-call",
+    "x-aauth-budget": true
+  }
+}
+]]></sourcecode>
+<t>MCP, using <tt>_meta</tt> on the tool with a prefix per that specification's convention:</t>
+
+<sourcecode type="json"><![CDATA[{
+  "name": "purchase_dataset",
+  "_meta": {
+    "aauth.dev/access-mode": "per-call",
+    "aauth.dev/budget": true
+  }
+}
+]]></sourcecode>
+<t>The OpenAPI encoding deliberately does not use the Operation Object's <tt>security</tt> field. AAuth does not correspond to any OpenAPI security scheme type, and tooling acting on a misdeclared scheme would do the wrong thing, where an unrecognized <tt>x-</tt> extension is ignored.</t>
+<t>OData, using two terms declared in a vocabulary whose namespace is <tt>dev.aauth.R3.V1</tt> (<xref target="OData-CSDL"></xref>):</t>
+
+<sourcecode type="xml"><![CDATA[<edmx:Edmx xmlns:edmx="http://docs.oasis-open.org/odata/ns/edmx"
+           Version="4.0">
+  <edmx:DataServices>
+    <Schema xmlns="http://docs.oasis-open.org/odata/ns/edm"
+            Namespace="dev.aauth.R3.V1" Alias="AAuth">
+      <Term Name="AccessMode" Type="Edm.String"
+            AppliesTo="EntitySet Action Function"/>
+      <Term Name="Budget" Type="Edm.Boolean" DefaultValue="true"
+            AppliesTo="EntitySet Action Function"/>
+    </Schema>
+  </edmx:DataServices>
+</edmx:Edmx>
+]]></sourcecode>
+<t><tt>AccessMode</tt> is a string carrying one of the values in <xref target="access-mode-annotation"></xref>. <tt>Budget</tt> is a boolean, and an <tt>Annotation</tt> naming it without a value is <tt>true</tt>, the term's <tt>DefaultValue</tt>. Each is applied to the entity set, bound action, or bound function the R3 operation identifier names <xref target="odata-vocabulary"></xref>. A <tt>$metadata</tt> document brings the terms into scope with an <tt>edmx:Include</tt> naming the namespace. The alias <tt>AAuth</tt> used in this document is the one the vocabulary declares; a <tt>$metadata</tt> document chooses its own alias in <tt>edmx:Include</tt>, so a client identifies the terms by namespace.</t>
+</section>
+
+<section anchor="no-annotation-encoding"><name>Vocabularies Without an Encoding</name>
+<t>This document defines no encoding for three vocabularies:</t>
+
+<ul spacing="compact">
+<li><strong>gRPC.</strong> Custom options survive in descriptors but are interpretable only by a caller that already holds the extension definition, so server reflection does not deliver them to a generic agent.</li>
+<li><strong>GraphQL.</strong> Standard introspection returns directive <em>definitions</em>, not the directives applied to schema elements, so an agent using the discovery mechanism cannot see an annotation placed as a directive.</li>
+<li><strong>WSDL.</strong> No encoding is defined.</li>
+</ul>
+<t>A resource using one of these advertises what it expects through the resource-wide <tt>access_mode</tt> and relies on <tt>AAuth-Requirement</tt> for anything more specific. Nothing else in R3 depends on annotations being present.</t>
+</section>
+</section>
+
+<section anchor="authorization-endpoint-extensions"><name>Authorization Endpoint Extensions</name>
+<t>R3 extends the authorization endpoint defined in AAuth Protocol (<xref target="AAuth.Protocol"></xref>) with an <tt>r3_operations</tt> request parameter. When an agent wants to declare intended operations using a resource's vocabulary, it includes <tt>r3_operations</tt> in the authorization endpoint request body.</t>
+
+<section anchor="request"><name>Request</name>
+<t>The agent sends <tt>r3_operations</tt> in the authorization endpoint request, presenting a person token in <tt>Signature-Key</tt> as the protocol requires there (<xref target="AAuth.Protocol"></xref>, Authorization Endpoint):</t>
+
+<sourcecode type="http"><![CDATA[POST /authorize HTTP/1.1
+Host: calendar.example.com
+Content-Type: application/json
+Signature-Input: sig=("@method" "@authority" "@path" "signature-key");created=1741824000
+Signature: sig=:...signature bytes...:
+Signature-Key: sig=jwt;jwt="eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiYWEtcGVyc29uK2p3dCJ9..."
+
+{
+  "r3_operations": {
+    "vocabulary": "urn:openid:aauth:vocabulary:openapi",
+    "operations": [
+      { "operationId": "createEvent" },
+      { "operationId": "updateEvent" }
+    ]
+  }
+}
+]]></sourcecode>
+<t><strong><tt>r3_operations</tt></strong> (OPTIONAL). An object containing:</t>
+
+<ul spacing="compact">
+<li><strong><tt>vocabulary</tt></strong> (REQUIRED). A URI identifying the vocabulary. MUST be supported by the resource as advertised in <tt>r3_vocabularies</tt>.</li>
+<li><strong><tt>operations</tt></strong> (REQUIRED). An array of operation requests. Structure is vocabulary-specific; see <xref target="mcp-vocabulary"></xref> through <xref target="odata-vocabulary"></xref>.</li>
+</ul>
+<t>An agent MAY send <tt>r3_operations</tt> in place of <tt>scope</tt> at the authorization endpoint, as R3 claims may replace <tt>scope</tt> in the resource token (<xref target="AAuth.Protocol"></xref>, Resource Token Structure).</t>
+<t>When <tt>r3_operations</tt> is present, the resource maps the declared operations to an appropriate R3 document and includes <tt>r3_uri</tt> and <tt>r3_s256</tt> in the resource token. When <tt>r3_operations</tt> is absent, the resource MAY still include R3 claims in the resource token based on its own policy.</t>
+</section>
+
+<section anchor="response"><name>Response</name>
+<t>The resource returns a resource token as defined in AAuth Protocol (<xref target="AAuth.Protocol"></xref>), extended with R3 claims:</t>
+
+<sourcecode type="json"><![CDATA[{
+  "resource_token": "eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiYWEtcmVzb3VyY2Urand0In0..."
+}
+]]></sourcecode>
+<t>The resource token contains <tt>r3_uri</tt> and <tt>r3_s256</tt> identifying the R3 document that covers the requested operations. The resource's internal mapping from operations to R3 documents is opaque to the agent.</t>
+</section>
+
+<section anchor="operations-spanning-definitions"><name>Operations Spanning Multiple Definitions</name>
+<t>A resource MAY organize its authorization definitions into multiple R3 documents internally — for example, one document per scope or operation group. A single resource token carries exactly one <tt>r3_uri</tt>/<tt>r3_s256</tt> pair, and the resulting auth token therefore pins exactly one R3 document.</t>
+<t>When an agent's <tt>r3_operations</tt> request includes operations that the resource maps to more than one of its internal definitions, the resource MUST compose a single R3 document that covers all of the requested operations and reference that composed document in the resource token:</t>
+
+<ul spacing="compact">
+<li><strong><tt>operations</tt></strong> is the union of the requested operations, expressed in the request's vocabulary.</li>
+<li><strong><tt>display</tt></strong> describes the combined access. The resource MAY merge the <tt>display</tt> sections of the underlying definitions (for example, concatenating <tt>implications</tt> and unioning <tt>data_accessed</tt>) or author a purpose-built summary for the combination.</li>
+</ul>
+<t>The composed document is served at a fresh content-addressed <tt>r3_uri</tt> exactly like any other R3 document (see <xref target="content-addressing"></xref>): the resource builds it on the fly and persists the serialized bytes so the hash remains stable across the AS and PS fetches. Because R3 documents are content-addressed, an identical combination of operations reduces to the same hash and MAY be cached and reused across requests.</t>
+<t>This composition is opaque to the agent. The agent sees one <tt>r3_uri</tt>/<tt>r3_s256</tt> in the resource token regardless of how many internal definitions the requested operations were drawn from, and the auth token's <tt>r3_granted</tt> and <tt>r3_per_call</tt> claims express the granted operations against that single composed document.</t>
+</section>
+</section>
+
+<section anchor="r3-document"><name>R3 Document</name>
+<t>An R3 document is a JSON object published by the resource at a URI. It describes the authorization semantics for a class of access: what operations are covered (in vocabulary format), what the access means in human terms, and what consequences it carries.</t>
+<t>The document MUST be served over HTTPS. The resource MUST require a valid HTTP Message Signature on requests to R3 document URIs, and MUST reject requests not signed by the AS or the PS entitled to that document <xref target="r3-document-access-restriction"></xref>. Agents cannot fetch R3 documents.</t>
+
+<sourcecode type="json"><![CDATA[{
+  "vocabulary": "urn:openid:aauth:vocabulary:mcp",
+  "operations": [
+    { "tool": "create_calendar_event" },
+    { "tool": "modify_calendar_event" }
+  ],
+  "account": "dick@example.com",
+  "display": {
+    "summary": "Create and modify events on your work calendar (dick@example.com)",
+    "implications": "Meetings can be scheduled or rescheduled. Existing events can be modified.",
+    "data_accessed": "Event titles, times, attendees, and descriptions in the work calendar",
+    "irreversible": "Sent meeting invitations cannot be unsent"
+  }
+}
+]]></sourcecode>
+
+<section anchor="fields"><name>Fields</name>
+<t><strong><tt>vocabulary</tt></strong> (REQUIRED). The vocabulary URI identifying how operations are expressed. MUST match one of the vocabularies the resource advertises in <tt>r3_vocabularies</tt>.</t>
+<t><strong><tt>operations</tt></strong> (REQUIRED). An array of operations covered by this R3 document, using the vocabulary-specific structure defined in <xref target="mcp-vocabulary"></xref> through <xref target="odata-vocabulary"></xref>. This is the same format used in the agent's <tt>r3_operations</tt> request and in the auth token's <tt>r3_granted</tt> and <tt>r3_per_call</tt> claims.</t>
+<t><strong><tt>account</tt></strong> (OPTIONAL). Present when the authorization endpoint request carried an <tt>account</tt> parameter (<xref target="AAuth.Protocol"></xref>, Account Binding), carrying that same value. It identifies which account at the resource this authorization covers.</t>
+<t>When <tt>account</tt> is present, the <tt>display</tt> section SHOULD name the account in terms the person recognises. The value itself is an identifier in the resource's namespace and may be opaque — a numeric company id, a workspace key — so a consent screen rendering it verbatim tells the person nothing about which of their accounts is being authorized. The resource holds the human-readable name and <tt>display</tt> is where it belongs; a PS renders <tt>display</tt> and is not expected to interpret <tt>account</tt>.</t>
+<t><strong><tt>display</tt></strong> (RECOMMENDED). Human-readable descriptions of the consequences of granting this access. The resource describes what <em>it</em> does, not what the agent intends:</t>
+
+<ul spacing="compact">
+<li><tt>summary</tt> (REQUIRED if <tt>display</tt> present). A short plain-language description suitable for a consent screen.</li>
+<li><tt>implications</tt> (OPTIONAL). Side effects of granting this access: emails sent, records modified, costs incurred.</li>
+<li><tt>data_accessed</tt> (OPTIONAL). What data becomes visible to the caller.</li>
+<li><tt>irreversible</tt> (OPTIONAL). Plain-language description of actions that cannot be undone.</li>
+</ul>
+</section>
+
+<section anchor="content-addressing"><name>Content Addressing</name>
+<t>The R3 hash (<tt>r3_s256</tt>) is computed as the SHA-256 hash of the bytes of the R3 document as served by the resource, base64url-encoded without padding.</t>
+<t>The resource's serialization is the document. There is no canonicalization step — verifiers hash the bytes received over the wire, not a normalized form. Resources MUST serialize the R3 document once and serve those exact bytes verbatim on every request for the same <tt>r3_uri</tt>. Re-serialization between hash computation and serving (e.g. middleware that parses and re-stringifies JSON, CDN minification, response framework helpers that reorder keys) will produce different bytes and break hash verification. Resources that build R3 documents on the fly SHOULD persist the serialized bytes (e.g. in a key-value store keyed by <tt>r3_uri</tt> or <tt>r3_s256</tt>) rather than re-build the document per request.</t>
+<t>The <tt>r3_s256</tt> hash is the document's identity, not the URI. The AS caches documents by hash. If a resource updates the document at the same URI, existing auth tokens still reference the previous hash (which the AS has cached). New resource tokens reference the new hash. This enables:</t>
+
+<ul spacing="compact">
+<li><strong>Infinite caching by the AS.</strong> A document that verifies against its hash need never be re-fetched.</li>
+<li><strong>Audit records.</strong> An auth token carrying <tt>r3_s256</tt> identifies the exact authorization semantics that were approved, regardless of subsequent changes at the same URI.</li>
+</ul>
+<t>Verifying such a record later needs the bytes that were hashed. Either of two things is enough: a retained copy of the document, or an <tt>r3_uri</tt> whose bytes never change, for example because the resource serves each revision at a new URI. Without either, <tt>r3_s256</tt> still names the approved document, but nothing remains to check it against.</t>
+</section>
+
+<section anchor="resource-token-extensions"><name>Resource Token Extensions</name>
+<t>R3 extends the resource token defined in AAuth Protocol (<xref target="AAuth.Protocol"></xref>) (a JWT with <tt>typ: aa-resource+jwt</tt>) with two additional payload claims. When a resource includes R3 information, it MUST include both.</t>
+<t>The base claims are those of Resource Token Structure in AAuth Protocol (<xref target="AAuth.Protocol"></xref>) and are not restated here. Note that <tt>aud</tt> is the PS URL in three-party access and the AS URL in four-party access, and that on a per-call challenge <tt>presented_jti</tt> names the auth token the request carried.</t>
+<t>R3 extension claims:
+- <strong><tt>r3_uri</tt></strong> (REQUIRED for R3): The URI where the AS and the PS fetch the R3 document, with a signed request <xref target="r3-document-access-restriction"></xref>.
+- <strong><tt>r3_s256</tt></strong> (REQUIRED for R3): The SHA-256 hash of the R3 document at <tt>r3_uri</tt>, base64url-encoded without padding.</t>
+
+<sourcecode type="json"><![CDATA[{
+  "typ": "aa-resource+jwt",
+  "alg": "Ed25519",
+  "kid": "resource-key-1"
+}
+]]></sourcecode>
+
+<sourcecode type="json"><![CDATA[{
+  "iss": "https://calendar.example.com",
+  "dwk": "aauth-resource.json",
+  "aud": "https://as.example.com",
+  "jti": "rt-8f3a2b",
+  "ps": "https://ps.example",
+  "sub": "8f14e45fceea167a5a36dedd4bea2543",
+  "presented_jti": "pt-3ab910",
+  "agent_jkt": "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
+  "r3_uri": "https://calendar.example.com/r3/a1b2c3d4",
+  "r3_s256": "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcd",
+  "iat": 1741824000,
+  "exp": 1741824300
+}
+]]></sourcecode>
+<t>Resource tokens MAY include both <tt>scope</tt> (as defined in AAuth Protocol (<xref target="AAuth.Protocol"></xref>)) and R3 claims. When both are present, the auth token's issuer MUST enforce both independently.</t>
+</section>
+</section>
+
+<section anchor="r3-processing"><name>R3 Processing</name>
+<t>The PS and the issuer of the auth token fetch R3 documents, for different purposes:</t>
+
+<ul spacing="compact">
+<li><strong>The PS</strong> fetches R3 to present the <tt>display</tt> section to the user during consent — summary, implications, data accessed, irreversibility. The PS uses this information to determine whether the request fits the mission scope and to obtain informed user consent. <tt>display</tt> is resource-asserted content, which the PS visually distinguishes from the agent's <tt>justification</tt> (<xref target="AAuth.Protocol"></xref>, Consent Presentation).</li>
+<li><strong>The issuer</strong> fetches R3 to evaluate <tt>operations</tt> for policy decisions and to populate <tt>r3_granted</tt> and <tt>r3_per_call</tt> in the auth token.</li>
+</ul>
+<t>The issuer is the AS in four-party access and the PS in three-party access (<xref target="AAuth.Protocol"></xref>, PS Authorization Access (Three-Party)), where the PS fetches for both purposes. Each verifies <tt>r3_s256</tt> against the fetched document independently, and because R3 documents are content-addressed, each can cache aggressively by hash.</t>
+
+<section anchor="issuer-processing"><name>Issuer Processing</name>
+<t>When the issuer of the auth token receives a resource token containing <tt>r3_uri</tt> and <tt>r3_s256</tt>, it MUST:</t>
+
+<ol spacing="compact">
+<li>Verify the resource token, and the <tt>presented_token</tt> sent with it, per (<xref target="AAuth.Protocol"></xref>, Resource Token Verification).</li>
+<li>Fetch the R3 document at <tt>r3_uri</tt>. The issuer MAY use a cached copy if the cache entry was stored with the same <tt>r3_s256</tt> value.</li>
+<li>Compute the SHA-256 hash of the bytes received and compare it to <tt>r3_s256</tt>. If the hashes do not match, the issuer MUST reject the resource token.</li>
+<li>Record <tt>r3_uri</tt> and <tt>r3_s256</tt> in its audit log alongside the token issuance event, the timestamp, <tt>ps</tt> and <tt>sub</tt> from the resource token, <tt>agent_jkt</tt> from the resource token, and the agent identifier.</li>
+<li>Use the <tt>operations</tt> section for policy evaluation.</li>
+<li>Include <tt>r3_uri</tt>, <tt>r3_s256</tt>, <tt>r3_granted</tt>, and (if applicable) <tt>r3_per_call</tt> in the issued auth token.</li>
+</ol>
+<t>The agent identifier in step 4 does not come from the resource token. No token a resource issues carries one (<xref target="AAuth.Protocol"></xref>, Why No Agent Identifier Reaches a Resource): the resource token binds to the agent's key through <tt>agent_jkt</tt> and names the person through <tt>ps</tt> and <tt>sub</tt>. The issuer takes the agent identifier from the <tt>sub</tt> of an agent token. In three-party access that is the agent token that signed the token request (<xref target="AAuth.Protocol"></xref>, Auth Token Request). In four-party access it is the <tt>agent_token</tt> the PS is REQUIRED to send alongside the resource token (<xref target="AAuth.Protocol"></xref>, PS-to-AS Token Request); the PS is the only caller of an AS token endpoint (<xref target="AAuth.Protocol"></xref>, PS-AS Federation), so the AS always has one. Where the request also carries a <tt>subagent_token</tt>, that token's <tt>sub</tt> is the agent the auth token is bound to and is the identifier the issuer records; the other agent token's <tt>sub</tt> is its parent, and an issuer that distinguishes them SHOULD record both.</t>
+</section>
+
+<section anchor="r3-auth-token-delivery"><name>Auth Token Delivery</name>
+<t>In four-party access the PS verifies the AS's auth token before returning it to the agent (<xref target="AAuth.Protocol"></xref>, Auth Token Delivery). When the token carries R3 claims, the PS also verifies that its <tt>r3_uri</tt> and <tt>r3_s256</tt> equal those of the resource token the PS sent, and that every operation in <tt>r3_granted</tt> and <tt>r3_per_call</tt> appears in the <tt>operations</tt> of that R3 document. An OData entity set entry appears there when the document's entry for that entity set covers every method the token's entry covers <xref target="odata-vocabulary"></xref>. An auth token that fails either check fails delivery verification, and the PS returns <tt>as_unreachable</tt> (<xref target="AAuth.Protocol"></xref>, Token Endpoint Error Codes).</t>
+</section>
+
+<section anchor="caching"><name>Caching</name>
+<t>The issuer is not required to retain R3 documents beyond their immediate use in token issuance. Its audit log records <tt>r3_uri</tt> and <tt>r3_s256</tt>, which identify the document. Checking the document later needs its bytes <xref target="content-addressing"></xref>.</t>
+</section>
+</section>
+
+<section anchor="auth-token-extensions"><name>Auth Token Extensions</name>
+<t>R3 extends the auth token defined in AAuth Protocol (<xref target="AAuth.Protocol"></xref>) (a JWT with <tt>typ: aa-auth+jwt</tt>) with claims for audit provenance and vocabulary-based grants. The resource can enforce authorization directly from these claims.</t>
+<t>The base claims are those of Auth Token Structure in AAuth Protocol (<xref target="AAuth.Protocol"></xref>) and are not restated here. The issuer is the AS in four-party access and the PS in three-party access <xref target="r3-processing"></xref>. An auth token carries no agent identifier; <tt>cnf</tt> binds it to one key, and the resource enforces against <tt>sub</tt> and the R3 claims below.</t>
+<t>R3 extension claims:
+- <strong><tt>r3_uri</tt></strong> (REQUIRED for R3): The URI of the R3 document that was in effect at approval time.
+- <strong><tt>r3_s256</tt></strong> (REQUIRED for R3): The SHA-256 hash of that R3 document.
+- <strong><tt>r3_granted</tt></strong> (REQUIRED for R3): Operations the issuer fully authorized. The resource serves these immediately.
+- <strong><tt>r3_per_call</tt></strong> (OPTIONAL): Operations authorized in principle but requiring per-call approval based on the specific parameters the agent provides.</t>
+
+<sourcecode type="json"><![CDATA[{
+  "typ": "aa-auth+jwt",
+  "alg": "Ed25519",
+  "kid": "as-key-1"
+}
+]]></sourcecode>
+
+<sourcecode type="json"><![CDATA[{
+  "iss": "https://as.example.com",
+  "dwk": "aauth-access.json",
+  "aud": "https://calendar.example.com",
+  "jti": "at-9d4c1e",
+  "ps": "https://ps.example",
+  "sub": "8f14e45fceea167a5a36dedd4bea2543",
+  "cnf": { "jwk": { "kty": "OKP", "crv": "Ed25519",
+                    "x": "NzbLsXh8uDCcd...", "alg": "Ed25519" } },
+  "r3_uri": "https://calendar.example.com/r3/a1b2c3d4",
+  "r3_s256": "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcd",
+  "r3_granted": {
+    "vocabulary": "urn:openid:aauth:vocabulary:mcp",
+    "operations": [
+      { "tool": "list_calendar_events" },
+      { "tool": "modify_calendar_event" }
+    ]
+  },
+  "r3_per_call": {
+    "vocabulary": "urn:openid:aauth:vocabulary:mcp",
+    "operations": [
+      { "tool": "create_calendar_event" }
+    ]
+  },
+  "iat": 1741824000,
+  "exp": 1741824900
+}
+]]></sourcecode>
+<t><strong><tt>r3_uri</tt></strong> and <strong><tt>r3_s256</tt></strong> provide audit provenance: a record of which R3 document was in effect at approval time, verifiable for as long as that document's bytes can be obtained <xref target="content-addressing"></xref>.</t>
+<t><strong><tt>r3_granted</tt></strong> and <strong><tt>r3_per_call</tt></strong> use the same vocabulary-specific operation format as the R3 document's <tt>operations</tt> field and the agent's <tt>r3_operations</tt> request:</t>
+
+<ul spacing="compact">
+<li><strong><tt>vocabulary</tt></strong> (REQUIRED). The vocabulary URI.</li>
+<li><strong><tt>operations</tt></strong> (REQUIRED). An array of operations using the vocabulary-specific structure. The issuer MAY narrow the grant to fewer operations than defined in the R3 document, and for an OData entity set to a subset of the methods the R3 document's entry covers <xref target="odata-vocabulary"></xref>.</li>
+</ul>
+<t>The distinction: <tt>r3_granted</tt> operations are fully authorized and the resource serves them. <tt>r3_per_call</tt> operations require the resource to challenge when the agent actually calls. On the challenge the resource builds a <strong>per-call proposal</strong> <xref target="per-call-proposals"></xref> — a content-addressed document carrying the specific parameters of the call — and the issuer evaluates those concrete parameters before issuing a per-call auth token.</t>
+
+<section anchor="resource-enforcement"><name>Resource Enforcement</name>
+<t>The resource matches each incoming API call against the auth token claims:</t>
+
+<ol spacing="compact">
+<li><strong>Match in <tt>r3_granted</tt></strong>: serve the request.</li>
+<li><strong>Match in <tt>r3_per_call</tt></strong>: build a per-call proposal <xref target="per-call-proposals"></xref> and return <tt>AAuth-Requirement</tt> with a resource token referencing it. The issuer evaluates the specific call against the proposed parameters.</li>
+<li><strong>No match</strong>: reject the request.</li>
+</ol>
+<t>No token introspection or R3 document fetch is needed at enforcement time. The resource uses the vocabulary it already understands.</t>
+<t>When <tt>r3_operations</tt> was not used (the agent received the resource token in a challenge rather than from the authorization endpoint), the issuer populates <tt>r3_granted</tt> and <tt>r3_per_call</tt> based on the operations defined in the R3 document and its own policy. The issuer decides which operations to grant outright and which to make per-call.</t>
+</section>
+</section>
+
+<section anchor="per-call-proposals"><name>Per-Call Proposals</name>
+<t>An <tt>r3_per_call</tt> operation is authorized in principle but not for any specific call: the consequences depend on the concrete parameters the agent supplies (who the email is addressed to, how large the payment is, which record is deleted). When the agent invokes such an operation, the resource challenges the call and the issuer re-evaluates it against those parameters before issuing a per-call auth token.</t>
+<t>A <strong>per-call proposal</strong> is the document that carries the specifics of that one pending call. It is an R3 document scoped to a single invocation: same structure, same content-addressing <xref target="content-addressing"></xref>, and the same AS/PS-only fetch restriction as a class R3 document. Reusing content-addressing keeps tokens small — they carry only the <tt>r3_uri</tt>/<tt>r3_s256</tt> reference, never the parameters — and binds the eventual approval to the exact call that was proposed.</t>
+
+<section anchor="proposal-document"><name>Proposal Document</name>
+<t>In addition to the R3 document fields <xref target="r3-document"></xref>, a per-call proposal carries:</t>
+<t><strong><tt>operations</tt></strong> (REQUIRED). The single <tt>r3_per_call</tt> operation being invoked, in the resource's vocabulary.</t>
+<t><strong><tt>parameters</tt></strong> (REQUIRED). The concrete parameters of the call, machine-readable, for the issuer to evaluate and the resource to bind. A large or sensitive value MAY be represented by a digest object in place of the inline value:</t>
+
+<ul spacing="compact">
+<li><tt>s256</tt> (REQUIRED). <tt>BASE64URL(SHA-256(value-bytes))</tt> of the parameter value as it will be presented at call time.</li>
+<li><tt>excerpt</tt> (OPTIONAL). A short, human-readable excerpt of the value for display.</li>
+<li><tt>media_type</tt> (OPTIONAL). The media type of the value.</li>
+</ul>
+<t><strong><tt>result</tt></strong> (OPTIONAL). What the resource holds, present only when the resource has already run the operation and is seeking approval to release the result to the agent <xref target="release-gating"></xref>. Its absence means the call has not run and the approval is for execution.</t>
+<t>Its members are resource-defined. They describe the result in terms the issuer can evaluate and the PS can act on — how many records came back, which categories of data they hold — and they are what a later request from the same agent is judged against <xref target="release-gating"></xref>. The result itself is not carried, and the prose a person reads belongs in <tt>display</tt>, as it does for any other proposal.</t>
+<t><strong><tt>display</tt></strong> (RECOMMENDED). Per-call human context for the user's approval decision. In addition to the structured fields defined in <xref target="r3-document"></xref>, a proposal's <tt>display</tt> MAY include a <tt>detail</tt> Markdown string. The following sections are RECOMMENDED as a convention (not normative requirements): <tt>## Action</tt>, <tt>## To</tt> / <tt>## Recipient</tt>, <tt>## Details</tt>, <tt>## Content</tt> (excerpt), <tt>## Irreversible</tt>.</t>
+
+<sourcecode type="json"><![CDATA[{
+  "vocabulary": "urn:openid:aauth:vocabulary:mcp",
+  "operations": [ { "tool": "send_email" } ],
+  "parameters": {
+    "to": "mom@example.com",
+    "subject": "Dinner Sunday?",
+    "body": { "s256": "aBcD…", "excerpt": "Hi Mom, are you free…", "media_type": "text/plain" }
+  },
+  "display": {
+    "summary": "Send an email as you",
+    "detail": "## Action\nSend an email\n\n## To\nmom@example.com\n\n## Details\nSubject: Dinner Sunday?\n\n## Content\nHi Mom, are you free…"
+  }
+}
+]]></sourcecode>
+</section>
+
+<section anchor="per-call-flow"><name>Flow</name>
+
+<ol spacing="compact">
+<li><strong>Per-call challenge.</strong> The agent invokes an <tt>r3_per_call</tt> operation. The resource builds the proposal, persists it keyed by its <tt>r3_s256</tt>, and returns <tt>AAuth-Requirement</tt> with a resource token whose <tt>r3_uri</tt>/<tt>r3_s256</tt> reference the proposal — either as a <tt>401</tt> the agent retries, or as a <tt>202 Accepted</tt> deferred delivery that holds the invocation (<xref target="AAuth.Protocol"></xref>, Deferred Delivery). A resource that can hold the invocation SHOULD use <tt>202</tt>: the parameters never leave its hands, so the verification in step 3 disappears and the agent never reconstructs the call. The token carries only the reference, not the parameters.</li>
+<li><strong>Approval.</strong> The agent sends the resource token to its PS as for any challenge, with the auth token it presented on the call as <tt>presented_token</tt> (<xref target="AAuth.Protocol"></xref>, Auth Token Request). The issuer fetches the proposal and evaluates <tt>parameters</tt> per policy; the PS renders <tt>display</tt> for user consent. On approval, the per-call auth token the issuer returns echoes the proposal's <tt>r3_uri</tt>/<tt>r3_s256</tt> and lists the now-approved operation in <tt>r3_granted</tt>. It expires no later than the auth token presented on the call (<xref target="AAuth.Protocol"></xref>, Auth Token Structure).</li>
+<li><strong>Enforced completion.</strong> Under <tt>202</tt>, the resource executes the held call when a valid per-call auth token arrives at the pending URL; there are no parameters to verify, because the agent never re-sends the call. Under <tt>401</tt>, the agent retries the actual call with the per-call auth token, and the resource recovers the proposal from its store via <tt>r3_s256</tt> and MUST verify that the agent's actual parameters match the approved proposal: inline parameter values MUST be compared structurally (JSON value equality — member order and insignificant whitespace do not affect the result), and for any parameter represented as a digest the resource MUST verify that <tt>BASE64URL(SHA-256(presented-value))</tt> equals the stored <tt>s256</tt>, so the agent MUST present those values byte-identically. If anything differs, the resource MUST reject the call. An approval to email one recipient cannot be replayed against another.</li>
+<li><strong>Single use.</strong> The grant is consumed by the call it approved, on either delivery. A resource MUST NOT execute more than one invocation under one per-call auth token: under <tt>202</tt>, completion consumes the pending record; under <tt>401</tt>, the resource MUST mark the stored proposal consumed when it executes the call. A repeated presentation of the same per-call auth token is answered from the retained result, keyed by the auth token's <tt>jti</tt>, per the Deferred Delivery rules of AAuth Protocol (<xref target="AAuth.Protocol"></xref>). Under <tt>202</tt>, the pending URL answers from that record, not with <tt>410 Gone</tt>, until the retention ends (<xref target="AAuth.Protocol"></xref>, Pending URL Security).</li>
+</ol>
+<t>A per-call approval can take longer than the auth token the agent presented on the call has left to live, and the per-call auth token cannot outlive it (step 2). If that auth token expires before the person approves, the PS answers <tt>expired_presented_token</tt> (<xref target="AAuth.Protocol"></xref>, Token Endpoint Error Codes). The agent then refreshes top down (<xref target="AAuth.Protocol"></xref>, Expiry and the Refresh Margin) and resubmits the call, which the resource challenges again against the agent's new auth token. The PS SHOULD apply the approval it already recorded rather than ask the person again (<xref target="AAuth.Protocol"></xref>, Resource Token Structure). Under <tt>202</tt> delivery, the held invocation is re-requested: the agent sends the call again rather than polling the original pending URL.</t>
+</section>
+
+<section anchor="large-and-sensitive-payloads"><name>Large and Sensitive Payloads</name>
+<t>Representing a parameter as a digest keeps large or sensitive payloads out of every token and away from the PS: only the <tt>s256</tt> and a short <tt>excerpt</tt> appear in the proposal. The full bytes travel directly from the agent to the resource at call time, where the resource verifies them against the digest. This is also a privacy control — the resource chooses what the PS (and through it, the user-facing surface) sees versus what stays between the agent and the resource.</t>
+<t>Whether the AS or PS additionally <em>machine-evaluates</em> <tt>parameters</tt> (for example, auto-denying a payment over a threshold) or treats the proposal as display-for-human-consent only is deployment policy. The parameters are present in the proposal either way, so machine policy can be layered on without a format change.</t>
+</section>
+
+<section anchor="release-gating"><name>Approving Release Rather Than Execution</name>
+<t>For an operation with no side effects, nothing irreversible has happened when the resource runs it. What needs authorization is not the execution but the release of the result to the agent. A resource holding the invocation under the <tt>202</tt> deferred delivery is already choosing when the call runs; holding it after execution rather than before is invisible on the wire, and the agent's flow is unchanged. The <tt>access_mode</tt> remains <tt>per-call</tt>. This is a different thing for the resource to put in the proposal, not a different mode.</t>
+<t>Two things follow from executing first.</t>
+<t>The proposal can describe the actual result rather than infer consequence from the parameters. The resource already knows what the agent cannot — whether the table holds ten records or ten million — and executing generalizes that from what the target is to what this call returns. How many rows came back, which categories of field are present, and whether the result contains material the resource considers sensitive are not derivable from the query text. The person is told what will actually be disclosed.</t>
+<t>There is no drift. The result is fixed at the moment of execution, so the approval covers bytes that already exist. Under <tt>401</tt> the comparison in step 3 of the flow <xref target="per-call-flow"></xref> has nothing to compare, and the parameter-substitution concern that step exists to address does not arise.</t>
+<t>When the resource has executed the operation before seeking approval, <tt>display</tt> MUST state that the operation has run and that what is being approved is release of its result. Approving execution and approving disclosure of a computed result are different decisions, and a person who approves believing they are gating execution has been misled about what their approval controls.</t>
+<t>A resource MUST NOT execute before approval where the execution is itself the audited, metered, or billed event. Where running the operation is what an access-logging regime records, what a rate limit or meter counts, or what triggers a call to another party, the execution has consequences of its own and the approval MUST precede it. The test is whether anything outside the result changes when the call runs.</t>
+<t>The resource decides what of the result it puts in the proposal and what it releases. It may have its own reason to withhold or redact — the result contains personal data, or material the resource has determined this person or this agent should not receive — and the per-call proposal is where it says so, through what it puts in <tt>result</tt> and <tt>display</tt> and what it then releases. The PS and the AS see only what the resource chose to put in the proposal. This is the privacy control already stated for parameter digests <xref target="large-and-sensitive-payloads"></xref>, applied on the output side, and it is why the release decision belongs to the resource rather than being derivable by the issuer from the parameters.</t>
+
+<sourcecode type="json"><![CDATA[{
+  "vocabulary": "urn:openid:aauth:vocabulary:openapi",
+  "operations": [ { "operationId": "runQuery" } ],
+  "parameters": { "query": "SELECT * FROM employees WHERE department = 'Engineering'" },
+  "result": {
+    "records": 214,
+    "contains": ["national_id", "compensation", "home_address"]
+  },
+  "display": {
+    "summary": "Release the result of a query over employee records",
+    "data_accessed": "214 employee records, including national identifiers, compensation, and home addresses",
+    "detail": "## Action\nThis query has already run. What you are approving is release of its result to the agent.\n\n## Details\n214 rows. The query selected every column, so the result carries national identifiers, compensation, and home addresses, none of which the query text names."
+  }
+}
+]]></sourcecode>
+<t>What <tt>result</tt> says also outlives the release decision. A person approving release learns what the agent is about to hold, and so does the PS: an agent granted a result carrying national identifiers is an agent that now holds them, and the PS evaluates its next token request in that knowledge. A PS MAY approve release into a mission and refuse the agent's subsequent request to send the same data to another resource. The PS is the only party positioned to make that judgment — it sees every request the agent makes across resources, where each resource sees only its own — and <tt>result</tt> is what gives it something to judge. This document defines no vocabulary for the members a resource states and requires no PS to act on them. The decision is governance, made against the mission (<xref target="AAuth.Protocol"></xref>), not enforcement at the resource.</t>
+<t>A call whose execution is metered or billed is not a candidate for release gating: the rule above requires approval to precede it. Where a resource meters something other than execution and the person declines release, whether that call draws down a budget is the resource's metering policy, as it is for a failed call (AAuth Budgets <xref target="AAuth.Budgets"></xref>, Failed Calls); whatever it meters, its record and counters MUST reflect.</t>
+</section>
+</section>
+
+<section anchor="security-considerations"><name>Security Considerations</name>
+
+<section anchor="r3-document-access-restriction"><name>R3 Document Access Restriction</name>
+<t>A party fetching <tt>r3_uri</tt> MUST sign the request with an HTTP Message Signature as a server in its own right, under the <tt>jwks_uri</tt> scheme with <tt>id</tt> set to its <tt>issuer</tt> (<xref target="AAuth.Protocol"></xref>, Keying Material). The resource MUST verify the signature and MUST reject any request whose signer, identified by <tt>id</tt>, is not a party entitled to that document. Two parties are:</t>
+
+<ul spacing="compact">
+<li>the AS named in the <tt>aud</tt> of a resource token carrying that <tt>r3_uri</tt>; and</li>
+<li>the PS named in the <tt>ps</tt> claim of that resource token: the issuer of the person token the resource verified before issuing it, or on a step-up or per-call challenge the <tt>ps</tt> of the auth token it verified (<xref target="AAuth.Protocol"></xref>, Resource Token Structure).</li>
+</ul>
+<t>In three-party access these are the same party — <tt>aud</tt> is the PS. In four-party access both fetch, and for different reasons: the AS reads <tt>operations</tt> to evaluate policy, the PS reads <tt>display</tt> to render consent <xref target="r3-processing"></xref>. Any other signer MUST be rejected.</t>
+<t>Agent opacity — the agent carries the hash of a document it cannot read — depends entirely on this restriction. A resource that does not require the signature, or that accepts signatures from other keys, lets an agent follow the <tt>r3_uri</tt> in its resource token and read the document. Implementations SHOULD verify the restriction during deployment testing.</t>
+</section>
+
+<section anchor="hash-verification"><name>Hash Verification</name>
+<t>A party that fetches an R3 document MUST verify <tt>r3_s256</tt> against it before using it. Failure to verify allows a resource to serve different content than what was hashed in the resource token.</t>
+</section>
+
+<section anchor="audit-log-integrity"><name>Audit Log Integrity</name>
+<t>The issuer MUST write audit log entries atomically with token issuance. An auth token issued without a corresponding audit log entry creates an undetectable gap in the observability record. Implementations SHOULD use transactional writes or equivalent mechanisms.</t>
+</section>
+
+<section anchor="operation-validation"><name>Operation Validation</name>
+<t>For all vocabularies, the resource MUST validate declared operations against its authoritative definition (MCP tool list, OpenAPI spec, <tt>.proto</tt> file, GraphQL schema, AsyncAPI spec, WSDL document, or OData <tt>$metadata</tt>) before issuing a resource token.</t>
+</section>
+
+<section anchor="annotations-not-authorization"><name>Operation Access Annotations Are Not Authorization</name>
+<t>An operation access annotation <xref target="operation-access-annotations"></xref> is published in a document any agent can fetch, and it is a statement of expectation, not a grant. A resource MUST NOT treat the presence of an annotation as evidence of anything about the caller, and MUST enforce every request against the credential actually presented and the claims it carries. An agent that has read an annotation has learned only what the resource expects to ask for.</t>
+<t>The converse also holds. Annotations reveal which of a resource's operations are gated and which are metered. That is the information the mechanism exists to publish, and a resource unwilling to disclose its authorization posture per operation omits the annotations and challenges at runtime instead.</t>
+</section>
+
+<section anchor="grant-enforcement"><name>Grant Enforcement</name>
+<t>Resources MUST enforce <tt>r3_granted</tt> and <tt>r3_per_call</tt> claims in auth tokens. Operations in <tt>r3_granted</tt> define fully authorized access. Operations in <tt>r3_per_call</tt> MUST trigger an <tt>AAuth-Requirement</tt> before being served. The resource MUST reject API calls that do not match an operation in either claim.</t>
+</section>
+</section>
+
+<section anchor="iana-considerations"><name>IANA Considerations</name>
+
+<section anchor="jwt-claims-registration"><name>JWT Claims Registration</name>
+<t>This document requests registration of the following JWT claims in the IANA JSON Web Token Claims registry:</t>
+<table>
+<thead>
+<tr>
+<th>Claim Name</th>
+<th>Claim Description</th>
+<th>Change Controller</th>
+<th>Reference</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td><tt>r3_uri</tt></td>
+<td>R3 document URI</td>
+<td>OpenID Foundation AAuth Working Group - openid-specs-aauth@lists.openid.net</td>
+<td>This document</td>
+</tr>
+
+<tr>
+<td><tt>r3_s256</tt></td>
+<td>R3 document SHA-256 hash</td>
+<td>OpenID Foundation AAuth Working Group - openid-specs-aauth@lists.openid.net</td>
+<td>This document</td>
+</tr>
+
+<tr>
+<td><tt>r3_granted</tt></td>
+<td>Fully authorized operations in vocabulary format</td>
+<td>OpenID Foundation AAuth Working Group - openid-specs-aauth@lists.openid.net</td>
+<td>This document</td>
+</tr>
+
+<tr>
+<td><tt>r3_per_call</tt></td>
+<td>Operations authorized in principle, requiring approval of each call</td>
+<td>OpenID Foundation AAuth Working Group - openid-specs-aauth@lists.openid.net</td>
+<td>This document</td>
+</tr>
+</tbody>
+</table></section>
+</section>
+
+<section anchor="oidf-registries"><name>OpenID Foundation Registries</name>
+<t>This specification registers a value in a registry established by AAuth Protocol (<xref target="AAuth.Protocol"></xref>) and establishes the AAuth R3 Vocabulary Registry. Both registries are maintained by the OpenID Foundation.</t>
+<blockquote><t><strong>Editor's Note:</strong> The OpenID Foundation will need to create these registries. Their location and the address to which registration requests are sent are to be determined.</t>
+<t><strong>Editor's Note:</strong> This document uses <tt>urn:openid:aauth:</tt> names. OpenID Foundation control of the <tt>urn:openid</tt> namespace is under discussion.</t>
+</blockquote>
+<section anchor="aauth-access-mode-value-registration"><name>AAuth Access Mode Value Registration</name>
+<t>This document requests registration of the following value in the AAuth Access Mode Value Registry established by AAuth Protocol (<xref target="AAuth.Protocol"></xref>):</t>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Description</th>
+<th>Reference</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td><tt>per-call</tt></td>
+<td>The resource authorizes each invocation individually against that call's parameters</td>
+<td>This document</td>
+</tr>
+</tbody>
+</table></section>
+
+<section anchor="r3-vocabulary-registry"><name>R3 Vocabulary Registry</name>
+<t>This specification establishes the AAuth R3 Vocabulary Registry. The initial contents are:</t>
+<table>
+<thead>
+<tr>
+<th>Vocabulary URI</th>
+<th>Interface Type</th>
+<th>Reference</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td><tt>urn:openid:aauth:vocabulary:mcp</tt></td>
+<td>MCP server</td>
+<td>This document</td>
+</tr>
+
+<tr>
+<td><tt>urn:openid:aauth:vocabulary:openapi</tt></td>
+<td>HTTP/REST</td>
+<td>This document</td>
+</tr>
+
+<tr>
+<td><tt>urn:openid:aauth:vocabulary:grpc</tt></td>
+<td>gRPC</td>
+<td>This document</td>
+</tr>
+
+<tr>
+<td><tt>urn:openid:aauth:vocabulary:graphql</tt></td>
+<td>GraphQL</td>
+<td>This document</td>
+</tr>
+
+<tr>
+<td><tt>urn:openid:aauth:vocabulary:asyncapi</tt></td>
+<td>Event-driven</td>
+<td>This document</td>
+</tr>
+
+<tr>
+<td><tt>urn:openid:aauth:vocabulary:wsdl</tt></td>
+<td>SOAP/WSDL</td>
+<td>This document</td>
+</tr>
+
+<tr>
+<td><tt>urn:openid:aauth:vocabulary:odata</tt></td>
+<td>OData</td>
+<td>This document</td>
+</tr>
+</tbody>
+</table><t>New values may be registered following the Specification Required policy (<xref target="RFC8126"></xref>, Section 4.6).</t>
+
+<section anchor="designated-expert-instructions"><name>Designated Expert Instructions</name>
+<t>Registration requests for the AAuth R3 Vocabulary Registry are evaluated by a designated expert appointed by the OpenID Foundation. Registration requests are sent to the OpenID Foundation, which forwards them to the designated expert. The expert is expected to respond within two weeks. Denials should include an explanation and, if applicable, suggestions for how the request could be revised to be successful.</t>
+<t>A registration request must include the proposed vocabulary URI, the interface type it describes, and a reference to the specification defining it. The designated expert should verify that:</t>
+
+<ul spacing="compact">
+<li>The vocabulary URI follows the <tt>urn:openid:aauth:vocabulary:&lt;name&gt;</tt> pattern, where <tt>&lt;name&gt;</tt> is a lowercase token using only lowercase letters, digits, and hyphen, and is not confusingly similar to an existing entry.</li>
+<li>The referenced specification is stable and freely available, and defines how operation identifiers are derived from the interface description in sufficient detail that independent implementations produce the same identifiers for the same interface.</li>
+<li>The vocabulary covers an interface type not already served by an existing entry, or provides clear justification for an alternative vocabulary for an existing interface type.</li>
+</ul>
+</section>
+</section>
+</section>
+
+</middle>
+
+<back>
+<references><name>References</name>
+<references><name>Normative References</name>
+<reference anchor="AAuth.Protocol" target="https://openid.github.io/aauth-protocol/main.html">
+  <front>
+    <title>AAuth Protocol 1.0</title>
+    <author fullname="Dick Hardt" initials="D." surname="Hardt" role="editor">
+      <organization>Hellō</organization>
+    </author>
+  </front>
+</reference>
+<reference anchor="AsyncAPI" target="https://www.asyncapi.com/docs/reference/specification/v3.0.0">
+  <front>
+    <title>AsyncAPI Specification 3.0.0</title>
+    <author>
+      <organization>AsyncAPI Initiative</organization>
+    </author>
+    <date year="2023"></date>
+  </front>
+</reference>
+<reference anchor="GraphQL" target="https://spec.graphql.org/September2025/">
+  <front>
+    <title>GraphQL Specification, September 2025 Edition</title>
+    <author>
+      <organization>GraphQL Foundation</organization>
+    </author>
+    <date year="2025" month="September"></date>
+  </front>
+</reference>
+<reference anchor="MCP" target="https://modelcontextprotocol.io/specification/2025-06-18">
+  <front>
+    <title>Model Context Protocol Specification, Revision 2025-06-18</title>
+    <author>
+      <organization>Model Context Protocol</organization>
+    </author>
+    <date year="2025" month="June" day="18"></date>
+  </front>
+</reference>
+<reference anchor="OData-CSDL" target="https://docs.oasis-open.org/odata/odata-csdl-xml/v4.01/odata-csdl-xml-v4.01.html">
+  <front>
+    <title>OData Common Schema Definition Language (CSDL) XML Representation Version 4.01</title>
+    <author fullname="Michael Pizzo" initials="M." surname="Pizzo">
+      <organization>Microsoft</organization>
+    </author>
+    <author fullname="Ralf Handl" initials="R." surname="Handl">
+      <organization>SAP SE</organization>
+    </author>
+    <author fullname="Martin Zurmuehl" initials="M." surname="Zurmuehl">
+      <organization>SAP SE</organization>
+    </author>
+    <date year="2020" month="May" day="11"></date>
+  </front>
+  <refcontent>OASIS Standard</refcontent>
+</reference>
+<reference anchor="OpenAPI" target="https://spec.openapis.org/oas/v3.2.1.html">
+  <front>
+    <title>OpenAPI Specification v3.2.1</title>
+    <author>
+      <organization>OpenAPI Initiative</organization>
+    </author>
+    <date year="2026" month="September" day="10"></date>
+  </front>
+</reference>
+<reference anchor="Protobuf" target="https://protobuf.dev/reference/protobuf/proto3-spec/">
+  <front>
+    <title>Protobuf Language Specification (Proto3)</title>
+    <author>
+      <organization>Google</organization>
+    </author>
+    <date year="2026"></date>
+  </front>
+</reference>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.2119.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.8126.xml"/>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.8174.xml"/>
+<reference anchor="WSDL" target="https://www.w3.org/TR/2001/NOTE-wsdl-20010315">
+  <front>
+    <title>Web Services Description Language (WSDL) 1.1</title>
+    <author fullname="Erik Christensen" initials="E." surname="Christensen">
+      <organization>Microsoft</organization>
+    </author>
+    <author fullname="Francisco Curbera" initials="F." surname="Curbera">
+      <organization>IBM Research</organization>
+    </author>
+    <author fullname="Greg Meredith" initials="G." surname="Meredith">
+      <organization>Microsoft</organization>
+    </author>
+    <author fullname="Sanjiva Weerawarana" initials="S." surname="Weerawarana">
+      <organization>IBM Research</organization>
+    </author>
+    <date year="2001" month="March" day="15"></date>
+  </front>
+  <refcontent>W3C Note</refcontent>
+</reference>
+<reference anchor="gRPC" target="https://github.com/grpc/grpc/blob/v1.84.0/doc/PROTOCOL-HTTP2.md">
+  <front>
+    <title>gRPC over HTTP2</title>
+    <author>
+      <organization>gRPC Authors</organization>
+    </author>
+    <date year="2026" month="September"></date>
+  </front>
+  <refcontent>gRPC release 1.84.0</refcontent>
+</reference>
+</references>
+<references><name>Informative References</name>
+<reference anchor="AAuth.Budgets" target="https://openid.github.io/aauth-budgets/main.html">
+  <front>
+    <title>AAuth Budgets 1.0</title>
+    <author fullname="Dick Hardt" initials="D." surname="Hardt" role="editor">
+      <organization>Hellō</organization>
+    </author>
+  </front>
+</reference>
+<reference anchor="AAuth.Events" target="https://openid.github.io/aauth-events/main.html">
+  <front>
+    <title>AAuth Events 1.0</title>
+    <author fullname="Dick Hardt" initials="D." surname="Hardt" role="editor">
+      <organization>Hellō</organization>
+    </author>
+  </front>
+</reference>
+<reference anchor="I-D.rosomakho-oauth-txn-challenge" target="https://datatracker.ietf.org/doc/draft-rosomakho-oauth-txn-challenge">
+  <front>
+    <title>OAuth Transaction Authorization Challenge</title>
+    <author fullname="Yaroslav Rosomakho" initials="Y." surname="Rosomakho">
+      <organization>Zscaler</organization>
+    </author>
+    <author fullname="Brian Campbell" initials="B." surname="Campbell">
+      <organization>Ping Identity</organization>
+    </author>
+    <author fullname="Karl McGuinness" initials="K." surname="McGuinness">
+      <organization>Independent</organization>
+    </author>
+    <author fullname="Pieter Kasselman" initials="P." surname="Kasselman">
+      <organization>Defakto Security</organization>
+    </author>
+    <date year="2026" month="June"></date>
+  </front>
+</reference>
+<xi:include href="https://bib.ietf.org/public/rfc/bibxml/reference.RFC.9396.xml"/>
+</references>
+</references>
+
+<section anchor="design-rationale"><name>Design Rationale</name>
+
+<section anchor="why-not-rar"><name>Why Not RAR</name>
+<t>OAuth 2.0 Rich Authorization Requests (<xref target="RFC9396"></xref>) defines <tt>authorization_details</tt> as a structured description of the access being authorized. RAR is a natural reference point for this work, and R3 deliberately does not use or profile it.</t>
+<t>The difference is not directionality. RAR does not require that the client author <tt>authorization_details</tt>, and OAuth Transaction Authorization Challenge (<xref target="I-D.rosomakho-oauth-txn-challenge"></xref>) has the resource author them: the protected resource returns a signed challenge whose <tt>authorization_details</tt> describe the operation it will not perform without approval, the AS validates the challenge and obtains that approval, and the access token it issues carries granted authorization details derived from the challenge. That is resource-declared authorization detail, expressed in RAR. Three properties of R3 survive that comparison.</t>
+<t><strong>Content addressing.</strong> An R3 document is identified by the hash of the bytes the resource served <xref target="content-addressing"></xref>. The <tt>r3_uri</tt> and <tt>r3_s256</tt> in an auth token name the exact document that was in effect at approval time, and a later reader holding those bytes, retained or served unchanged at <tt>r3_uri</tt>, verifies the hash, so the audit record is checkable rather than asserted. A challenge carries its <tt>authorization_details</tt> inline — in the challenge, and again in the token — and nothing versions or addresses them. Two grants over the same operation are two independent copies with no identity relating them, and there is nothing to re-fetch.</t>
+<t><strong>Agent opacity.</strong> The agent relaying a transaction authorization challenge can read it: the challenge is a signed JWT the client is required to validate, its <tt>reason</tt> is intended for display, and its <tt>reason_uri</tt> is dereferenceable by the client. An R3 agent carries the hash of a document the resource will refuse to serve it <xref target="r3-document-access-restriction"></xref>. What the access does, what data it touches, and what cannot be undone reach the PS and the AS and never the agent.</t>
+<t><strong>By-reference size.</strong> R3 parameters never enter a token. A large or sensitive value is carried as a digest with an optional excerpt <xref target="large-and-sensitive-payloads"></xref>, so the bytes travel directly from the agent to the resource and the proposal the PS renders holds only what the resource chose to put there. Inline <tt>authorization_details</tt> puts every value in the challenge and in the token, which bounds how much of a call can be described and leaves the resource no way to describe a value without disclosing it.</t>
+<t>RAR and R3 remain complementary. RAR is the OAuth-native way to express structured authorization detail, whichever party authors it, and a deployment already carrying <tt>authorization_details</tt> end to end has a working vocabulary for the operation being authorized. R3 addresses what an inline structure cannot provide: a fixed identity for the semantics that were approved, a description the agent cannot read, and parameters carried by digest.</t>
+</section>
+</section>
+
+<section anchor="vocabulary-summary"><name>Vocabulary Summary</name>
+<table>
+<thead>
+<tr>
+<th>Vocabulary URI</th>
+<th>Interface Type</th>
+<th>Operation Identifier</th>
+<th>Discovery Mechanism</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td><tt>urn:openid:aauth:vocabulary:mcp</tt></td>
+<td>MCP server</td>
+<td>Tool name</td>
+<td>MCP tool discovery</td>
+</tr>
+
+<tr>
+<td><tt>urn:openid:aauth:vocabulary:openapi</tt></td>
+<td>HTTP/REST</td>
+<td><tt>operationId</tt></td>
+<td>OpenAPI spec URL</td>
+</tr>
+
+<tr>
+<td><tt>urn:openid:aauth:vocabulary:grpc</tt></td>
+<td>gRPC</td>
+<td><tt>package.Service/Method</tt></td>
+<td>Server reflection or <tt>.proto</tt> URL</td>
+</tr>
+
+<tr>
+<td><tt>urn:openid:aauth:vocabulary:graphql</tt></td>
+<td>GraphQL</td>
+<td>Root operation type and root field</td>
+<td>GraphQL introspection</td>
+</tr>
+
+<tr>
+<td><tt>urn:openid:aauth:vocabulary:asyncapi</tt></td>
+<td>Event-driven</td>
+<td>Key in <tt>operations</tt></td>
+<td>AsyncAPI spec URL</td>
+</tr>
+
+<tr>
+<td><tt>urn:openid:aauth:vocabulary:wsdl</tt></td>
+<td>SOAP/WSDL</td>
+<td>Operation name, with service name where given</td>
+<td>WSDL document URL</td>
+</tr>
+
+<tr>
+<td><tt>urn:openid:aauth:vocabulary:odata</tt></td>
+<td>OData</td>
+<td>Entity set, or bound operation's qualified name and binding type, with non-binding parameter names for a function</td>
+<td><tt>$metadata</tt> URL</td>
+</tr>
+</tbody>
+</table></section>
+
+<section anchor="comparison-with-rar"><name>Comparison with RAR</name>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>RAR (<xref target="RFC9396"></xref>)</th>
+<th>R3</th>
+</tr>
+</thead>
+
+<tbody>
+<tr>
+<td>Who declares</td>
+<td>Client, or the resource in a challenge</td>
+<td>Resource</td>
+</tr>
+
+<tr>
+<td>Carriage</td>
+<td>Inline, in the challenge and the token</td>
+<td>Content-addressed document</td>
+</tr>
+
+<tr>
+<td>Agent visibility</td>
+<td>Reads what it relays</td>
+<td>Carries a hash it cannot resolve</td>
+</tr>
+
+<tr>
+<td>Versioning</td>
+<td>None</td>
+<td>URI plus hash</td>
+</tr>
+
+<tr>
+<td>Audit trail</td>
+<td>Inline copy</td>
+<td><tt>r3_uri</tt> and <tt>r3_s256</tt>, checkable against a retained copy or unchanged bytes at <tt>r3_uri</tt></td>
+</tr>
+
+<tr>
+<td>Large values</td>
+<td>Inline</td>
+<td>Digest with optional excerpt</td>
+</tr>
+
+<tr>
+<td>Human display</td>
+<td><tt>reason</tt> in a challenge</td>
+<td><tt>display</tt> section</td>
+</tr>
+
+<tr>
+<td>Irreversibility</td>
+<td>Not specified</td>
+<td><tt>display.irreversible</tt></td>
+</tr>
+</tbody>
+</table></section>
+
+<section anchor="acknowledgments"><name>Acknowledgments</name>
+<t>The author would like to thank reviewers for their feedback, and Ben McAdams for a pull request correcting this document's reference to the AAuth Protocol specification.</t>
+</section>
+
+<section anchor="notices"><name>Notices</name>
+<t>Copyright (c) 2026 The OpenID Foundation.</t>
+<t>The OpenID Foundation (OIDF) grants to any Contributor, developer, implementer, or other interested party a non-exclusive, royalty free, worldwide copyright license to reproduce, prepare derivative works from, distribute, perform and display, this Implementers Draft, Final Specification, or Final Specification Incorporating Errata Corrections solely for the purposes of (i) developing specifications, and (ii) implementing Implementers Drafts, Final Specifications, and Final Specification Incorporating Errata Corrections based on such documents, provided that attribution be made to the OIDF as the source of the material, but that such attribution does not indicate an endorsement by the OIDF.</t>
+<t>The technology described in this specification was made available from contributions from various sources, including members of the OpenID Foundation and others. Although the OpenID Foundation has taken steps to help ensure that the technology is available for distribution, it takes no position regarding the validity or scope of any intellectual property or other rights that might be claimed to pertain to the implementation or use of the technology described in this specification or the extent to which any license under such rights might or might not be available; neither does it represent that it has made any independent effort to identify any such rights. The OpenID Foundation and the contributors to this specification make no (and hereby expressly disclaim any) warranties (express, implied, or otherwise), including implied warranties of merchantability, non-infringement, fitness for a particular purpose, or title, related to this specification, and the entire risk as to implementing this specification is assumed by the implementer. The OpenID Intellectual Property Rights policy (found at openid.net) requires contributors to offer a patent promise not to assert certain patent claims against other contributors and against implementers. OpenID invites any interested party to bring to its attention any copyrights, patents, patent applications, or other proprietary rights that may cover technology that may be required to practice this specification.</t>
+</section>
+
+<section anchor="document-history"><name>Document History</name>
+<t>[[ To be removed from the final specification ]]</t>
+
+<ul spacing="compact">
+<li><t>-00</t>
+
+<ul spacing="compact">
+<li>Contributed to the OpenID Foundation AAuth Working Group as AAuth Rich Resource Requests (R3) 1.0, from draft-hardt-aauth-r3-00, with the changes in the -01 editor's copy.</li>
+<li>Citations of the other AAuth drafts and of HTTP Signature Keys point at the OpenID Foundation specifications.</li>
+<li>The BCP 14 key words paragraph is written out; it rendered as literal <tt>{::boilerplate bcp14-tagged}</tt> markup.</li>
+<li>Removed Implementation Status. Known implementations are listed at <eref target="https://github.com/openid/aauth/blob/main/resources.md#implementations">https://github.com/openid/aauth/blob/main/resources.md#implementations</eref>.</li>
+<li><tt>urn:aauth:</tt> names are <tt>urn:openid:aauth:</tt> names.</li>
+<li>The OpenID Foundation AAuth Working Group is the change controller for the IANA registrations.</li>
+<li>Registries move from IANA to the OpenID Foundation (<xref target="oidf-registries"></xref>), with designated experts appointed by the OpenID Foundation.</li>
+</ul></li>
+</ul>
+</section>
+
+</back>
+
+</rfc>
