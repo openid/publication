@@ -22,7 +22,7 @@ organization = "Hellō"
 
 %%%
 
-<reference anchor="AAuth.Protocol" target="https://openid.net/specs/aauth-protocol-1_0.html">
+<reference anchor="AAuth.Protocol" target="https://openid.github.io/aauth-protocol/main.html">
   <front>
     <title>AAuth Protocol 1.0</title>
     <author initials="D." surname="Hardt" fullname="Dick Hardt" role="editor">
@@ -31,7 +31,7 @@ organization = "Hellō"
   </front>
 </reference>
 
-<reference anchor="AAuth.Events" target="https://openid.net/specs/aauth-events-1_0.html">
+<reference anchor="AAuth.Events" target="https://openid.github.io/aauth-events/main.html">
   <front>
     <title>AAuth Events 1.0</title>
     <author initials="D." surname="Hardt" fullname="Dick Hardt" role="editor">
@@ -40,7 +40,7 @@ organization = "Hellō"
   </front>
 </reference>
 
-<reference anchor="AAuth.Budgets" target="https://openid.net/specs/aauth-budgets-1_0.html">
+<reference anchor="AAuth.Budgets" target="https://openid.github.io/aauth-budgets/main.html">
   <front>
     <title>AAuth Budgets 1.0</title>
     <author initials="D." surname="Hardt" fullname="Dick Hardt" role="editor">
