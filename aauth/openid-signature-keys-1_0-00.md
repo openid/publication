@@ -50,7 +50,7 @@ organization = "Cloudflare"
   </front>
 </reference>
 
-<reference anchor="AAuth.Protocol" target="https://openid.net/specs/aauth-protocol-1_0.html">
+<reference anchor="AAuth.Protocol" target="https://openid.github.io/aauth-protocol/main.html">
   <front>
     <title>AAuth Protocol 1.0</title>
     <author initials="D." surname="Hardt" fullname="Dick Hardt" role="editor">
